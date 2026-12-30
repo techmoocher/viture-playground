@@ -3,13 +3,26 @@ export type Quat = readonly [number, number, number, number];
 
 /**
  * Identity of the measurement behind a pose, supplied BY THE SOURCE with a documented pairing guarantee.
- * tMs is the production time on the same timeline as the callback clock. VITURE Web SDK 2.4.2 supplies neither,
- * so its poses always carry `null`. Callback time and raw-IMU timestamps must never be put here.
+ * VITURE Web SDK 2.4.2 supplies none, so its poses always carry `null`. Callback time and raw-IMU timestamps must
+ * never be put here.
  */
 export interface Production {
+  /** Counts measurements: +1 for each one made, whether or not it reached the page. */
   readonly seq: number;
+  /** Estimated production time on the page's callback clock. Decides age and what an interruption has outdated. */
   readonly tMs: number;
+  /**
+   * The device's own timestamp, if tMs was mapped from another clock. Decides order, gaps and dwell, which must not
+   * change when the mapping is corrected. Defaults to tMs.
+   */
+  readonly deviceMs?: number;
 }
+
+/**
+ * snapshot: at most one pose per animation frame, the newest; the ones in between are skipped by design.
+ * batched:  every measurement is delivered, several per frame; a missing one is lost data.
+ */
+export type Delivery = 'snapshot' | 'batched';
 
 /** Which evidence may drive control. "pose-change" is an experimental diagnostic option, never a default. */
 export type EvidencePolicy = 'verified-only' | 'pose-change';
@@ -19,6 +32,9 @@ export interface SourceInfo {
   readonly label: string;
   /** True only if the source documents a per-pose production identity. */
   readonly productionIds: boolean;
+  readonly delivery: Delivery;
+  /** Measured time between two measurements (native m = 1000 / r_ref), if known. Required for "batched". */
+  readonly sampleIntervalMs: number | null;
   readonly requestedHz: number | null;
   readonly selectedHz: number | null;
 }

@@ -37,7 +37,7 @@ export function importFiles(files: Files): Recording {
       n: v(0),
       input: {
         type: 'pose', session: v(1), t: v(2), tFrame: c[3] === '' ? null : v(3), q: [v(4), v(5), v(6), v(7)] satisfies Quat,
-        sdkEuler: c[8] === '' ? null : [v(8), v(9), v(10)], production: c[11] === '' ? null : { seq: v(11), tMs: v(12) },
+        sdkEuler: c[8] === '' ? null : [v(8), v(9), v(10)], production: c[11] === '' ? null : { seq: v(11), tMs: v(12), ...(c[13] === '' ? {} : { deviceMs: v(13) }) },
       },
     });
   }

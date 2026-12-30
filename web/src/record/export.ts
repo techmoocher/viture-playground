@@ -2,12 +2,12 @@
 import type { Diagnostic } from './diagnostic.ts';
 import { summarise } from './summary.ts';
 
-export const FORMAT = 'headmusic-w0-web/1';
+export const FORMAT = 'headmusic-w0-web/2';
 export type Files = Record<string, string>;
 
 export const POSE_COLUMNS = [
   'n', 'session', 't_callback_ms', 't_frame_ms', 'qw', 'qx', 'qy', 'qz', 'sdk_roll_deg', 'sdk_pitch_deg', 'sdk_yaw_deg',
-  'production_seq', 'production_ms', // inputs, enough to replay
+  'production_seq', 'production_ms', 'device_ms', // inputs, enough to replay
   'valid', 'flags', 'evidence_kind', 'authorised', 'neutral_id',
   'rel_qw', 'rel_qx', 'rel_qy', 'rel_qz', 'rel_yaw_deg', 'rel_pitch_deg', 'rel_roll_deg', // derived
 ] as const;
@@ -21,7 +21,7 @@ const csv = (header: readonly string[], rows: readonly (readonly string[])[]): s
 export function exportFiles(d: Diagnostic): Files {
   const files: Files = {
     'poses.csv': csv(POSE_COLUMNS, d.poses.map(({ n, input: i, record: r }) => [
-      num(n), num(i.session), num(i.t), num(i.tFrame), ...nums(i.q, 4), ...nums(i.sdkEuler, 3), num(i.production?.seq), num(i.production?.tMs),
+      num(n), num(i.session), num(i.t), num(i.tFrame), ...nums(i.q, 4), ...nums(i.sdkEuler, 3), num(i.production?.seq), num(i.production?.tMs), num(i.production?.deviceMs),
       ...(r ? [r.valid ? '1' : '0', r.flags.join('|'), r.evidenceKind, r.authorised ? '1' : '0', num(r.neutralId)] : ['', 'discarded', '', '', '']),
       ...nums(r?.quatRel, 4), ...nums(r?.euler, 3),
     ])),
@@ -61,7 +61,7 @@ function sessionJson(d: Diagnostic): object {
       timeline: 'performance.now() of the page: milliseconds since it loaded, monotonic',
       poses_t: 't_callback_ms is when the page received the pose. It proves delivery only, never when the pose was measured',
       poses_t_frame: 't_frame_ms is the requestAnimationFrame timestamp that the callback ran in',
-      production: ids ? 'production_ms comes from the source, on the page timeline' : 'absent',
+      production: ids ? 'production_ms comes from the source, on the page timeline; device_ms is the device clock, if the source maps it' : 'absent',
       reports: 't_event_ms is Event.timeStamp, t_arrival_ms is performance.now() in the listener. Transport activity only: no pairing with poses',
       events: 't is the time of the input that caused the event',
     },

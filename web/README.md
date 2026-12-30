@@ -4,6 +4,7 @@ Chromium page that shows VITURE Pro head pose together with the evidence for its
 audio and no gameplay. Results: [docs/w0-report.md](../docs/w0-report.md).
 
 **With the VITURE Web SDK the page shows `UNVERIFIED` and blocks control.** The SDK gives no proof that a pose is new.
+The demo sources show how a source with sequence numbers and production times behaves.
 
 ## Run
 
@@ -48,7 +49,7 @@ event was reproduced.
 | File | Content |
 |---|---|
 | `session.json` | Configuration, sources, clocks, and why data is missing |
-| `poses.csv` | Each pose callback, with flags, evidence and neutral-relative angles |
+| `poses.csv` | Each pose received, with flags, evidence and neutral-relative angles |
 | `reports.csv` | HID report arrivals, no payload; only when observed |
 | `frames.csv` | Animation frames and the page's work per frame |
 | `events.jsonl` | Inputs, logical events and page errors, in order |
@@ -60,7 +61,7 @@ event was reproduced.
 src/core/     freshness, neutral, gate and gesture: pure, no clock, no DOM
 src/live/     Web SDK session, HID listener, SDK loader
 src/record/   recording, export, import, summary
-src/replay/   labelled trace, frame schedules, faults, scoring
+src/replay/   labelled trace, frame schedules, faults, batched transport, scoring
 src/app/      page and 3D view
 tools/        trace export and report
 ```

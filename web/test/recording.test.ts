@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { withPolicy } from '../src/core/config.ts';
+import { DEFAULT_CONFIG, withPolicy } from '../src/core/config.ts';
 import type { EngineInput } from '../src/core/types.ts';
 import { Diagnostic, LIMITS, type RunInfo } from '../src/record/diagnostic.ts';
 import { exportFiles } from '../src/record/export.ts';
 import { importFiles, replay } from '../src/record/import.ts';
 import { readZip, writeZip } from '../src/record/zip.ts';
+import { batchInputs, TRANSPORTS } from '../src/replay/batched.ts';
 import { frameInputs, frameTimes } from '../src/replay/sampler.ts';
 import { faultTrace } from '../src/replay/faults.ts';
 
@@ -57,7 +58,7 @@ test('replay reports the first difference when a pose was altered', () => {
 
 test('unusual floats survive the CSV', () => {
   const d = new Diagnostic(withPolicy('pose-change'), RUN);
-  d.push({ type: 'session_start', t: 0, session: 1, source: { kind: 'synthetic', label: 'x, "y"', productionIds: false, requestedHz: 240, selectedHz: 240 } });
+  d.push({ type: 'session_start', t: 0, session: 1, source: { kind: 'synthetic', label: 'x, "y"', productionIds: false, delivery: 'snapshot', sampleIntervalMs: null, requestedHz: 240, selectedHz: 240 } });
   const qs = [[0, 0, 0, 0], [NaN, 0, Infinity, -0], [1, 1e-17, -3.0000000000000004e-5, 0.1 + 0.2]] as const;
   qs.forEach((q, k) => d.push({ type: 'pose', t: k + 1 / 3, tFrame: null, session: 1, q, sdkEuler: [1, 2, 3], production: null }));
   const poses = importFiles(exportFiles(d)).inputs.filter((i) => i.type === 'pose');
@@ -101,4 +102,22 @@ test('zip: damaged content is refused', () => {
   bad[30 + 5] = 120; // first content byte of a.txt
   assert.throws(() => readZip(bad), /a\.txt.*checksum/);
   assert.throws(() => readZip(new TextEncoder().encode('not a zip')), /not a zip/);
+});
+
+test('a batched recording replays exactly, device timestamps included', () => {
+  const d = new Diagnostic(DEFAULT_CONFIG, RUN);
+  // The page-time estimate wanders by 2 ms against the device clock, so a lost device timestamp would change the dwell.
+  for (const i of batchInputs(trace, frames, TRANSPORTS.local!, 1)) {
+    d.push(i.type !== 'pose' ? i : { ...i, production: { ...i.production!, tMs: i.production!.tMs - 1 + Math.sin(i.t / 90), deviceMs: i.production!.tMs + 5e6 } });
+  }
+  assert.ok(d.events.some((e) => e.event.type === 'raw_commit'));
+  const again = importFiles(exportFiles(d));
+  assert.deepEqual(again.inputs, [...d.poses, ...d.inputs].sort((a, b) => a.n - b.n).map((r) => r.input));
+  assert.equal(replay(again).identical, true);
+});
+
+test('a recording of the first format is refused: the rules it was made with have changed', () => {
+  const files = exportFiles(record(true));
+  const old = files['session.json']!.replace('headmusic-w0-web/2', 'headmusic-w0-web/1');
+  assert.throws(() => importFiles({ ...files, 'session.json': old }), /unsupported recording format/);
 });

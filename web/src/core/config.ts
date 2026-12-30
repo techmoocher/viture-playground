@@ -24,18 +24,24 @@ export interface W0Config {
   readonly freshness: {
     /** Longest time without new evidence (or without a callback) before the gesture is interrupted. */
     readonly maxEvidenceGapMs: number;
-    /** Data age, or callback lateness within a frame, above which input is stale (native T_stale). */
+    /** Production age, or callback lateness within a frame, above which input is stale (native T_stale). */
     readonly staleMs: number;
     /** "pose-change" only: evidence is ignored this long after an interruption, because its age is unknown. */
     readonly quarantineMs: number;
     /** Production time may exceed the callback interval that revealed it by one device sample (G0: 4.9 ms) + 1 ms. */
     readonly sampleSlackMs: number;
+    /** Measurements are missing if an interval exceeds gapFactor x the sample interval + gapSlackMs (native k_gap). */
+    readonly gapFactor: number;
+    readonly gapSlackMs: number;
     /** Production times this far ahead of the callback clock mean the clocks are not on one timeline. */
     readonly futureToleranceMs: number;
   };
 }
 
 /** PROVISIONAL ENGINEERING DEFAULTS, as in the native defaults.toml. None is a validated limit. */
+/** How often the page pushes a tick. Output can outlive a freshness limit by this much, or longer if the page is blocked. */
+export const TICK_MS = 10;
+
 export const DEFAULT_CONFIG: W0Config = {
   gesture: {
     regions: [
@@ -53,7 +59,7 @@ export const DEFAULT_CONFIG: W0Config = {
   policy: 'verified-only',
   neutral: { windowMs: 3000, tauStabDeg: 2 },
   flags: { epsZero: 1e-6, tauNorm: 1e-3, tauJumpDeg: 20 },
-  freshness: { maxEvidenceGapMs: 50, staleMs: 100, quarantineMs: 250, sampleSlackMs: 6, futureToleranceMs: 5 },
+  freshness: { maxEvidenceGapMs: 50, staleMs: 100, quarantineMs: 250, sampleSlackMs: 6, gapFactor: 1.5, gapSlackMs: 1, futureToleranceMs: 5 },
 };
 
 export const withPolicy = (policy: EvidencePolicy): W0Config => ({ ...DEFAULT_CONFIG, policy });

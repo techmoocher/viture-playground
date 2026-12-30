@@ -9,13 +9,21 @@
  * - more than maxEvidenceGapMs without evidence, or without a callback, interrupts: candidate cancelled, latched
  *   output released, the key under the head blocked until the head leaves it.
  * So a frozen candidate cannot complete, whatever the display does.
+ *
+ * With production ids three more rules apply:
+ * - the age of the newest measurement is checked on every input, ticks included: above staleMs it interrupts, even
+ *   if callbacks are on time;
+ * - batched delivery: every measurement arrives, so measured time counts in full however late or bunched it comes,
+ *   and a missing measurement resets (the native gap_before rule). Production age replaces the 50 ms silence rule,
+ *   which only makes up for what a snapshot hides;
+ * - snapshot delivery: skipped measurements are normal, but time in which none was made earns nothing.
  */
 import type { W0Config } from './config.ts';
-import { EvidenceTracker, authorises, type EvidenceKind } from './evidence.ts';
+import { EvidenceTracker, authorises, deviceTime, type EvidenceKind } from './evidence.ts';
 import { Gesture, type GestureEvent, type GestureState } from './gesture.ts';
 import { align, angleDeg, canonical, conj, meanSignAligned, mul, norm, toZyx, yawElevationDeg } from './quaternion.ts';
 import { quantile } from './stats.ts';
-import type { Command, EngineInput, PoseInput, Quat, SourceInfo } from './types.ts';
+import type { Command, EngineInput, PoseInput, Production, Quat, SourceInfo } from './types.ts';
 
 export type NeutralEvidence = 'verified' | 'pose-change' | 'unverified';
 export type Tracking = 'NO_SESSION' | 'NO_VALID_POSE' | 'VERIFIED' | 'UNVERIFIED' | 'STALE';
@@ -27,7 +35,7 @@ export interface EngineEvent {
   readonly type:
     | GestureEvent['type'] | 'session_start' | 'session_end' | 'interruption' | 'neutral_capture'
     | 'calibration_reset' | 'marker' | 'panic' | 'rearm' | 'visibility' | 'pose_rejected' | 'late_callback_discarded'
-    | 'duplicate_callback';
+    | 'duplicate_callback' | 'duplicate_sample';
   readonly state: GestureState;
   readonly chord: string | null;
   readonly activeChord: string | null;
@@ -48,7 +56,10 @@ export interface Counters {
   blindFrames: number;
   interruptions: number;
   staleSessionCallbacks: number;
+  /** Snapshot sources: a second callback in one animation frame. */
   duplicateCallbacks: number;
+  /** Batched sources: the same measurement delivered again. */
+  duplicateSamples: number;
   hiddenCallbacks: number;
   oldInputs: number;
 }
@@ -94,7 +105,7 @@ const INTERVAL_WINDOW = 15;
 
 const zeroCounters = (): Counters => ({
   poses: 0, invalid: 0, evidenceFrames: 0, blindFrames: 0, interruptions: 0, staleSessionCallbacks: 0,
-  duplicateCallbacks: 0, hiddenCallbacks: 0, oldInputs: 0,
+  duplicateCallbacks: 0, duplicateSamples: 0, hiddenCallbacks: 0, oldInputs: 0,
 });
 
 export class Engine {
@@ -128,7 +139,10 @@ export class Engine {
   // --- freshness
   private lastCallback: number | null = null;
   private readonly intervals: number[] = []; // recent callback intervals: the current frame cadence
-  private lastEvidence: number | null = null; // evidence time: production time, or callback time without identity
+  private lastEvidence: number | null = null; // evidence time: device time, or callback time without identity
+  private lastSeq = 0; // measurement number of lastEvidence
+  private newestProduced: number | null = null; // production time (page clock) of the newest valid measurement
+  private aged = false; // its age has already interrupted
   private lastEvidenceCallback: number | null = null;
   private blind = false; // a frame without evidence came since the last evidence
   private evidenceClock = 0;
@@ -152,6 +166,9 @@ export class Engine {
       case 'visibility': this.onVisibility(i.hidden); return true;
       case 'session_start':
         if (this.session !== null) this.endSession('session_replaced');
+        if (i.source.delivery === 'batched' && !(i.source.productionIds && i.source.sampleIntervalMs! > 0)) {
+          throw new Error('a batched source needs production ids and a sample interval');
+        }
         this.session = i.session;
         this.source = i.source;
         this.emit('session_start', null, { source: i.source });
@@ -195,7 +212,8 @@ export class Engine {
       return;
     }
     if (this.hidden) { this.counters.hiddenCallbacks++; return; }
-    if (i.tFrame !== null && i.tFrame === this.lastFrame) {
+    const batched = this.source!.delivery === 'batched';
+    if (!batched && i.tFrame !== null && i.tFrame === this.lastFrame) {
       if (this.counters.duplicateCallbacks++ === 0) this.emit('duplicate_callback', 'same_animation_frame');
       return;
     }
@@ -204,8 +222,9 @@ export class Engine {
 
     // Time lost since the previous callback is judged BEFORE this pose is looked at.
     const prevCallback = this.lastCallback;
-    if (prevCallback !== null && t - prevCallback > maxEvidenceGapMs) this.interrupt('blocked_execution', t);
+    if (!batched && prevCallback !== null && t - prevCallback > maxEvidenceGapMs) this.interrupt('blocked_execution', t);
     if (i.tFrame !== null && t - i.tFrame > staleMs) this.interrupt('late_callback', t);
+    this.checkAge(t);
     this.lastCallback = t;
     if (prevCallback !== null) {
       this.intervals.push(t - prevCallback);
@@ -219,18 +238,22 @@ export class Engine {
       this.counters.invalid++;
       if (this.lastValid !== false) this.emit('pose_rejected', flags.join('|'));
       this.lastValid = false;
-      if (this.lastValidQ) this.interrupt('last_sample_invalid', t);
+      // Also before the first valid pose: a calibration window must not outlive an invalid sample (native rule).
+      if (this.lastValidQ || this.capture) this.interrupt('last_sample_invalid', t);
     } else {
       this.lastValid = true;
       this.lastValidQ = q;
       const stale = p !== null && t - p.tMs > staleMs;
-      if (stale) this.interrupt('stale', p.tMs);
+      // One ageing interrupts once, however many late samples follow.
+      if (stale && !this.aged) this.interrupt('stale', p.tMs);
+      if (p && kind === 'measured') { this.newestProduced = p.tMs; this.aged = stale; }
+      if (batched && kind === 'repeat' && this.counters.duplicateSamples++ === 0) this.emit('duplicate_sample', 'same_measurement', { seq: p!.seq });
       const old = p !== null && p.tMs <= this.watermark;
       if (old) this.counters.oldInputs++;
       const evident = authorises(kind, this.config.policy) && !stale && !old && t >= this.quarantineUntil;
-      const usable = evident ? this.onEvidence(p ? p.tMs : t, t, prevCallback) : this.onBlind(t);
+      const usable = evident ? this.onEvidence(p, t, prevCallback) : this.onBlind(t);
       const afterCommand = p === null || p.tMs > this.controlAfter;
-      if (this.capture && q && afterCommand && (p ? evident : true)) this.feedCapture(this.capture, p ? p.tMs : t, q, kind);
+      if (this.capture && q && afterCommand && (p ? evident : true)) this.feedCapture(this.capture, p ? deviceTime(p) : t, q, kind);
       if (usable && q && afterCommand && this.neutral && this.reasons(t).length === 0) {
         const [yaw, elev] = yawElevationDeg(canonical(mul(conj(this.neutral.q0), q)));
         this.gesture.activate();
@@ -244,27 +267,43 @@ export class Engine {
     };
   }
 
-  /** New evidence at evidence time `at`. Returns false if it only ends a gap and must not be used itself. */
-  private onEvidence(at: number, t: number, prevCallback: number | null): boolean {
+  /** New evidence. Returns false if it only ends a gap and must not be used itself. */
+  private onEvidence(p: Production | null, t: number, prevCallback: number | null): boolean {
     this.counters.evidenceFrames++;
+    const at = p ? deviceTime(p) : t;
     let usable = true;
     if (this.lastEvidence !== null) {
       const dt = at - this.lastEvidence;
+      const made = p ? p.seq - this.lastSeq : 1;
       if (dt > this.config.freshness.maxEvidenceGapMs) {
-        this.interrupt('evidence_gap', at);
+        this.interrupt('evidence_gap', p ? p.tMs : t);
         usable = false;
+      } else if (this.source!.delivery === 'batched') {
+        if (made > 1 || this.missing(dt, 1)) {
+          this.interrupt('measurement_gap', p!.tMs);
+          usable = false;
+        } else this.evidenceClock += dt; // consecutive measurements: all of it was measured
       } else {
-        this.evidenceClock += Math.min(dt, this.creditLimit(prevCallback === null ? 0 : t - prevCallback));
+        const measured = p && this.missing(dt, made) ? made * this.source!.sampleIntervalMs! : dt;
+        this.evidenceClock += Math.min(measured, this.creditLimit(prevCallback === null ? 0 : t - prevCallback));
       }
     }
     if (t < this.quarantineUntil) return false;
+    if (p) this.lastSeq = p.seq;
     this.lastEvidence = at;
     this.lastEvidenceCallback = t;
     this.blind = false;
     return usable;
   }
 
-  /** The most dwell time that one frame of evidence can prove, given the time since the previous callback. */
+  /** True if `made` measurements cannot cover `dt` ms: the sensor paused. Unknown without a sample interval. */
+  private missing(dt: number, made: number): boolean {
+    const { gapFactor, gapSlackMs } = this.config.freshness;
+    const m = this.source!.sampleIntervalMs;
+    return m !== null && dt > (made - 1 + gapFactor) * m + gapSlackMs;
+  }
+
+  /** Snapshot delivery: the most dwell time that one frame of evidence can prove, given the time since the previous one. */
   private creditLimit(interval: number): number {
     // Without identity, one changed pose proves one new measurement, however long the hitch before it was.
     if (!this.source?.productionIds) return Math.min(interval, quantile(this.intervals, 0.5));
@@ -273,7 +312,8 @@ export class Engine {
   }
 
   private onBlind(t: number): false {
-    if (!this.evidenceCapable()) return false;
+    // Batched: silence and repeats are judged by production age alone, because every measurement is seen in the end.
+    if (!this.evidenceCapable() || this.source!.delivery === 'batched') return false;
     this.counters.blindFrames++;
     this.blind = true;
     const gap = this.config.freshness.maxEvidenceGapMs;
@@ -292,6 +332,7 @@ export class Engine {
     if (this.source?.productionIds && !i.production) flags.push('missing_production');
     if (kind === 'regressed') flags.push('production_regressed');
     if (i.production && !(i.production.tMs <= i.t + this.config.freshness.futureToleranceMs)) flags.push('production_in_future');
+    const trusted = flags.length === 0; // so far only the sample's identity was judged
     if (!i.production && this.leftover) {
       if (i.q.every((v, k) => v === this.leftover![k])) flags.push('leftover_pose');
       else this.leftover = null;
@@ -302,6 +343,8 @@ export class Engine {
     if (n < cfg.epsZero) return { q: null, flags: ['zero_norm', ...flags], kind };
     if (Math.abs(n - 1) > cfg.tauNorm) flags.push('norm_deviation');
     let q: Quat = [i.q[0] / n, i.q[1] / n, i.q[2] / n, i.q[3] / n];
+    // A leftover pose or one without a usable identity is not the head's position: nothing is compared with it.
+    if (!trusted || flags.includes('leftover_pose')) return { q, flags, kind };
     if (this.lastQ) {
       q = align(q, this.lastQ);
       const jump = (from: Quat | null): boolean => !from || angleDeg(from, q) > cfg.tauJumpDeg;
@@ -313,10 +356,31 @@ export class Engine {
 
   // ------------------------------------------------------------------ other inputs
   private onTick(t: number): boolean {
-    if (this.hidden || this.lastCallback === null || t - this.lastCallback <= this.config.freshness.maxEvidenceGapMs) return false;
-    this.interrupt('callback_gap', t);
-    this.lastCallback = null; // reported once; the next callback starts a new interval
+    if (this.hidden || this.session === null) return false;
+    const { maxEvidenceGapMs: gap, staleMs } = this.config.freshness;
+    let changed = this.checkAge(t);
+    if (this.source!.delivery === 'snapshot' && this.lastCallback !== null && t - this.lastCallback > gap) {
+      this.interrupt('callback_gap', t);
+      this.lastCallback = null; // reported once; the next callback starts a new interval
+      changed = true;
+    }
+    if (this.capture?.first === null && t - this.capture.requestedT > staleMs) {
+      this.finishCapture(['no_samples']);
+      changed = true;
+    }
+    return changed;
+  }
+
+  /** Production age of the newest measurement, whatever callbacks do. Interrupts once per ageing. */
+  private checkAge(t: number): boolean {
+    if (this.aged || !this.tooOld(t)) return false;
+    this.aged = true;
+    this.interrupt('stale', t);
     return true;
+  }
+
+  private tooOld(t: number): boolean {
+    return this.newestProduced !== null && t - this.newestProduced > this.config.freshness.staleMs;
   }
 
   private onVisibility(hidden: boolean): void {
@@ -362,7 +426,8 @@ export class Engine {
     this.emit('session_end', reason, { counters: { ...this.counters } });
     this.leftover = this.lastRaw;
     this.session = this.source = this.neutral = this.last = null;
-    this.lastQ = this.lastValidQ = this.lastValid = this.lastFrame = this.lastCallback = null;
+    this.lastQ = this.lastValidQ = this.lastValid = this.lastFrame = this.lastCallback = this.newestProduced = null;
+    this.aged = false;
     this.watermark = this.controlAfter = this.quarantineUntil = -Infinity;
     this.tracker.reset();
     this.intervals.length = 0;
@@ -427,7 +492,8 @@ export class Engine {
   }
 
   private evidenceCurrent(now: number): boolean {
-    return this.lastEvidenceCallback !== null && now - this.lastEvidenceCallback <= this.config.freshness.maxEvidenceGapMs;
+    if (this.tooOld(now) || this.lastEvidenceCallback === null) return false;
+    return this.source?.delivery === 'batched' || now - this.lastEvidenceCallback <= this.config.freshness.maxEvidenceGapMs;
   }
 
   /** Why control is blocked right now; empty means usable. */
@@ -440,6 +506,7 @@ export class Engine {
     if (this.lastValid === false) r.push('last_sample_invalid');
     if (!this.evidenceCapable()) r.push('evidence_unverified');
     else if (now < this.quarantineUntil) r.push('quarantine');
+    else if (this.tooOld(now)) r.push('stale');
     else if (!this.evidenceCurrent(now)) r.push('no_current_evidence');
     if (this.capture) r.push('neutral_capture');
     else if (!this.neutral) r.push('no_neutral');

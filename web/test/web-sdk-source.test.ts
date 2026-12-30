@@ -38,7 +38,7 @@ test('connect streams one callback per frame, requests 240 Hz, and never invents
   assert.equal(s.poses().length, 10);
   assert.ok(s.poses().every((i) => i.type === 'pose' && i.production === null));
   const start = s.inputs.find((i) => i.type === 'session_start')!;
-  assert.deepEqual(start.source, { kind: 'web-sdk', label: 'VITURE Web SDK 2.4.2, Pro', productionIds: false, requestedHz: 240, selectedHz: 240 });
+  assert.deepEqual(start.source, { kind: 'web-sdk', label: 'VITURE Web SDK 2.4.2, Pro', productionIds: false, delivery: 'snapshot', sampleIntervalMs: null, requestedHz: 240, selectedHz: 240 });
 });
 
 test('an unsupported rate falls back to the highest supported rate below it, never above', async () => {

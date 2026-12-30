@@ -20,7 +20,7 @@ test('jitter and drift are separated', () => {
   assert.equal(stationaryMetrics(rows.slice(0, 100)), null, 'too short to separate them');
 });
 
-const source: SourceInfo = { kind: 'web-sdk', label: 't', productionIds: false, requestedHz: 240, selectedHz: 240 };
+const source: SourceInfo = { kind: 'web-sdk', label: 't', productionIds: false, delivery: 'snapshot', sampleIntervalMs: null, requestedHz: 240, selectedHz: 240 };
 
 function run(opts: { simulated?: boolean; stationary?: boolean; dropEvery?: number; hideAt?: number } = {}): Diagnostic {
   const info: RunInfo = {
@@ -92,4 +92,24 @@ test('a simulation is never graded', () => {
   const s = summarise(run({ simulated: true }));
   assert.match(s.evidence, /^simulation/);
   assert.deepEqual(s.sessions[0]!.acceptance, {});
+});
+
+test('a batch is one delivery: its samples are neither duplicate callbacks nor 0 ms intervals', () => {
+  const d = new Diagnostic(DEFAULT_CONFIG, { createdUtc: 'x', stationary: true, load: 'minimal', environment: { userAgent: '', crossOriginIsolated: true, devicePixelRatio: 1, screen: [1, 1] } });
+  d.push({ type: 'session_start', t: 0, session: 1, source: { ...source, kind: 'synthetic', productionIds: true, delivery: 'batched', sampleIntervalMs: 5 } });
+  let made = 0;
+  const pose = (t: number): void => d.push({ type: 'pose', t, tFrame: t, session: 1, q: fromZyx(made * 1e-6, 0, 0), sdkEuler: null, production: { seq: made / 5, tMs: made, deviceMs: made * 1.01 } });
+  for (let k = 1; k <= 1200; k++) {
+    const t = k * 1000 / 60;
+    d.frame({ tFrame: t, tStart: t, workMs: 1 });
+    while (made + 5 <= t) { made += 5; pose(t); }
+    if (k % 100 === 0) pose(t); // the newest measurement once more
+  }
+  const s = summarise(d).sessions[0]!;
+  assert.equal(s.callbacks.duplicates, 12);
+  near(s.callbacks.perSecond, 60, 0.1);
+  near(s.callbacks.medianMs, 1000 / 60, 0.01);
+  near(s.pose.longestUnchangedMs, 0, 0.01);
+  // Drift is a slope over the device's own time: 1e-6 degrees per 1.01 ms.
+  near(s.stationary!.driftDegPerMin, 0.06 / 1.01, 0.0001);
 });

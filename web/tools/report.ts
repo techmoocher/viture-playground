@@ -6,14 +6,20 @@
 import { availableParallelism } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
-import { withPolicy } from '../src/core/config.ts';
+import { DEFAULT_CONFIG, withPolicy } from '../src/core/config.ts';
 import { grade, type Verdict } from '../src/record/acceptance.ts';
+import { TRANSPORTS, type Transport } from '../src/replay/batched.ts';
 import { SCHEDULES } from '../src/replay/sampler.ts';
 import { compare, intended, windows } from '../src/replay/score.ts';
 import { buildTrace, CATEGORIES } from '../src/replay/trace.ts';
-import { evaluate, loadNativeReference, PHASES, traceHash, type Evaluation } from './evaluate.ts';
+import { evaluate, evaluateBatched, loadNativeReference, PHASES, traceHash, type BatchedEvaluation, type Evaluation } from './evaluate.ts';
 
-interface Job { readonly rate: string; readonly ids: boolean }
+interface SnapshotJob { readonly rate: string; readonly ids: boolean }
+/** rate "arrival": each sample is handled when it arrives instead of in the next animation frame. */
+interface BatchJob { readonly rate: string; readonly name: string; readonly transport: Transport }
+type Job = SnapshotJob | BatchJob;
+const BATCH_RATES = ['60', '120', 'variable', 'arrival'];
+const SWEEP_MS = [5, 10, 15, 20, 25, 30];
 const load = (): { trace: ReturnType<typeof buildTrace>; native: ReturnType<typeof loadNativeReference> } => {
   const [trace, native] = [buildTrace(), loadNativeReference()];
   if (traceHash(trace) !== native.traceSha256) throw new Error('the trace does not match the native reference: run scripts/w0_native_reference.py');
@@ -22,10 +28,17 @@ const load = (): { trace: ReturnType<typeof buildTrace>; native: ReturnType<type
 
 if (!isMainThread) {
   const { trace, native } = load();
-  const { rate, ids } = workerData as Job;
-  parentPort!.postMessage(evaluate(trace, native, SCHEDULES[rate]!, withPolicy(ids ? 'verified-only' : 'pose-change'), ids));
+  const job = workerData as Job;
+  const { rate } = job;
+  parentPort!.postMessage('transport' in job ? evaluateBatched(trace, native, rate === 'arrival' ? rate : SCHEDULES[rate]!, job.transport, DEFAULT_CONFIG)
+    : evaluate(trace, native, SCHEDULES[rate]!, withPolicy(job.ids ? 'verified-only' : 'pose-change'), job.ids));
 } else {
-  const jobs: Job[] = [true, false].flatMap((ids) => Object.keys(SCHEDULES).map((rate) => ({ rate, ids })));
+  const batch = (name: string, transport: Transport): BatchJob[] => BATCH_RATES.map((rate) => ({ rate, name, transport }));
+  const jobs: Job[] = [
+    ...[true, false].flatMap((ids) => Object.keys(SCHEDULES).map((rate) => ({ rate, ids }))),
+    ...Object.entries(TRANSPORTS).flatMap(([name, transport]) => batch(name, transport)),
+    ...SWEEP_MS.flatMap((baseMs) => batch(`fixed ${baseMs} ms`, { baseMs, jitterMs: 0 })),
+  ];
   const results: Evaluation[] = Array(jobs.length);
   let next = 0;
   const lane = async (): Promise<void> => {
@@ -44,10 +57,10 @@ if (!isMainThread) {
   const base = compare(intended(trace.selections), windows(native.commits, trace.selections), trace.selections);
   console.log(`${trace.selections.length} selections, ${PHASES} frame phases per rate, native reference ${native.revision.slice(0, 7)} (${native.commits.length} commits)\n`);
   for (const ids of [true, false]) {
-    console.log(ids ? '### Source with production ids (policy "verified-only")\n' : '### No ids, as the Web SDK (experimental policy "pose-change")\n');
+    console.log(ids ? '### Snapshots with production ids (policy "verified-only")\n' : '### Snapshots without ids, as the Web SDK (experimental policy "pose-change")\n');
     console.log('| Rate | Agreement with native % | Missed / extra commits | Added delay median ms | Added delay p95 ms | Agreement with labels % |\n|---|---|---|---|---|---|');
     jobs.forEach((j, i) => {
-      if (j.ids !== ids) return;
+      if ('transport' in j || j.ids !== ids) return;
       const r = results[i]!;
       const agreement = r.native.agreement * 100;
       console.log(`| ${j.rate} | ${agreement.toFixed(1)} ${mark[grade('agreementPct', agreement)]} | ${r.native.misses} / ${r.native.extras} of ${r.native.windows} windows `
@@ -55,6 +68,16 @@ if (!isMainThread) {
     });
     console.log();
   }
+  console.log('### Every sample, timestamped, in batches (policy "verified-only")\n');
+  console.log('| Transport | Handled | Agreement with native % | Missed / extra commits | Added delay median ms | Added delay p95 ms | Interruptions per run | Safety violations |\n|---|---|---|---|---|---|---|---|');
+  jobs.forEach((j, i) => {
+    if (!('transport' in j)) return;
+    const r = results[i] as BatchedEvaluation;
+    const agreement = r.native.agreement * 100;
+    console.log(`| ${j.name} | ${j.rate} | ${agreement.toFixed(1)} ${mark[grade('agreementPct', agreement)]} | ${r.native.misses} / ${r.native.extras} of ${r.native.windows} windows `
+      + `| ${r.delayMedian.toFixed(1)} ${mark[grade('delayMedianMs', r.delayMedian)]} | ${r.delayP95.toFixed(1)} ${mark[grade('delayP95Ms', r.delayP95)]} | ${(r.interruptions / PHASES).toFixed(0)} | ${r.violations} |`);
+  });
+  console.log();
   console.log(`Native itself against the labels: ${base.agree}/${base.windows} windows (${pct(base.agreement)} %), ${base.misses} missed, ${base.extras} extra.`);
   console.log(CATEGORIES.map((c) => `${c} ${base.byCategory[c]!.agree}/${base.byCategory[c]!.windows}`).join(', '));
 }

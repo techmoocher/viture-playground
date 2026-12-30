@@ -16,6 +16,9 @@ export type EvidenceKind =
   | 'changed' // no identity, value differs from the previous snapshot
   | 'unchanged'; // no identity, value identical: held or frozen, indistinguishable
 
+/** Device time of a measurement: order, gaps and dwell. */
+export const deviceTime = (p: Production): number => p.deviceMs ?? p.tMs;
+
 export class EvidenceTracker {
   private prevQ: Quat | null = null;
   private prevP: Production | null = null;
@@ -29,7 +32,7 @@ export class EvidenceTracker {
     if (production) {
       const p = this.prevP;
       if (p && production.seq === p.seq) return 'repeat';
-      if (p && (production.seq < p.seq || production.tMs <= p.tMs)) return 'regressed';
+      if (p && (production.seq < p.seq || deviceTime(production) <= deviceTime(p))) return 'regressed';
       this.prevP = production;
       return 'measured';
     }

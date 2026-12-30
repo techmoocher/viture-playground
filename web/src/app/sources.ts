@@ -6,22 +6,24 @@ import { syntheticSource } from '../replay/sampler.ts';
 import type { Trace } from '../replay/trace.ts';
 
 type Push = (i: EngineInput) => void;
+/** What the demo source delivers per frame: the newest pose without or with its identity, or every sample since the last frame. */
+export type DemoMode = 'no-ids' | 'ids' | 'batched';
 
 export class SyntheticSource {
   running = false;
   private session = 0;
   private base = 0; // page time of trace time 0
-  private k = 0;
+  private k = 0; // newest sample that arrived
   private captured = false;
   private frozenUntil = -Infinity;
   private last = 0;
   private readonly trace: Trace;
-  private readonly ids: boolean;
+  private readonly mode: DemoMode;
   private readonly push: Push;
 
-  constructor(trace: Trace, ids: boolean, push: Push) {
+  constructor(trace: Trace, mode: DemoMode, push: Push) {
     this.trace = trace;
-    this.ids = ids;
+    this.mode = mode;
     this.push = push;
   }
 
@@ -33,26 +35,28 @@ export class SyntheticSource {
     this.captured = false;
     this.frozenUntil = -Infinity;
     this.last = now;
-    this.push({ type: 'session_start', t: now, session: ++this.session, source: syntheticSource(this.ids) });
+    this.push({ type: 'session_start', t: now, session: ++this.session, source: syntheticSource(this.trace, this.mode !== 'no-ids', this.mode === 'batched' ? 'batched' : 'snapshot') });
   }
 
-  /** The pose slot stops changing while the page keeps drawing. A sensor stall and an SDK stall look the same here. */
+  /** Nothing new arrives while the page keeps drawing. In a batched stream the samples made meanwhile arrive afterwards. */
   freeze(ms: number): void { this.frozenUntil = this.last + ms; }
 
   frame(tFrame: number, now: number): void {
     if (!this.running) return;
     this.last = now;
     const { samples, captureAtMs } = this.trace;
+    const seen = this.k;
     if (now >= this.frozenUntil) while (samples[this.k + 1] && samples[this.k + 1]!.tMs + this.base <= now) this.k++;
     if (!this.captured && now - this.base >= captureAtMs) {
       this.captured = true;
       this.push({ type: 'command', t: now, command: 'capture_neutral' });
     }
-    const s = samples[this.k]!;
-    this.push({
-      type: 'pose', t: now, tFrame, session: this.session, q: s.q, sdkEuler: null,
-      production: this.ids ? { seq: s.seq, tMs: s.tMs + this.base } : null,
-    });
+    for (const s of this.mode === 'batched' ? samples.slice(seen + 1, this.k + 1) : [samples[this.k]!]) {
+      this.push({
+        type: 'pose', t: now, tFrame, session: this.session, q: s.q, sdkEuler: null,
+        production: this.mode === 'no-ids' ? null : { seq: s.seq, tMs: s.tMs + this.base },
+      });
+    }
     if (this.k === samples.length - 1) this.stop(now, 'trace_finished');
   }
 

@@ -1,7 +1,8 @@
 /** summary.json: descriptive numbers per stream session. Callback timing describes delivery, never sensor timing. */
 import { angleDeg, conj, meanSignAligned, mul, toRotvecDeg } from '../core/quaternion.ts';
 import { quantile } from '../core/stats.ts';
-import type { Quat, SourceInfo } from '../core/types.ts';
+import type { PoseInput, Quat, SourceInfo } from '../core/types.ts';
+import { deviceTime } from '../core/evidence.ts';
 import { grade, type CriterionId, type Verdict } from './acceptance.ts';
 import type { Diagnostic } from './diagnostic.ts';
 
@@ -44,7 +45,8 @@ const diffs = (t: readonly number[]): number[] => t.slice(1).map((x, i) => x - t
 
 /**
  * As docs/quality-and-metrics.md: reference = mean of the first 5 s; v = rotation vector to it in degrees; jitter = RMS
- * of v minus its centred 1 s moving average; drift = length of the least-squares slope of v. Times are callback times.
+ * of v minus its centred 1 s moving average; drift = length of the least-squares slope of v. Times are device times if
+ * the source supplies them, else callback times.
  */
 export function stationaryMetrics(rows: readonly { readonly t: number; readonly q: Quat }[]): StationaryMetrics | null {
   const t0 = rows[0]?.t ?? 0;
@@ -91,7 +93,9 @@ export function summarise(d: Diagnostic): Summary {
     const period = quantile(frameMs, 0.5);
     const poses = d.poses.filter((p) => p.input.session === s.session && within(p.input.t));
     const accepted = poses.filter((p) => p.record !== null);
-    const callbackMs = foreground(accepted.map((p) => p.input.t));
+    // One batch is one delivery. For a snapshot source two callbacks at one time are two callbacks.
+    const batched = s.source.delivery === 'batched';
+    const callbackMs = foreground(accepted.map((p) => p.input.t).filter((t, k, all) => !batched || t !== all[k - 1]));
     const foregroundMs = callbackMs.reduce((a, b) => a + b, 0);
     const perSecond = (callbackMs.length / foregroundMs) * 1000;
 
@@ -101,7 +105,7 @@ export function summarise(d: Diagnostic): Summary {
       if (!prev) return;
       const same = p.input.q.every((x, j) => Object.is(x, prev.input.q[j]));
       if (same) unchanged++;
-      run = same ? run + p.input.t - prev.input.t : 0;
+      run = same ? run + measuredAt(p.input) - measuredAt(prev.input) : 0;
       longest = Math.max(longest, run);
     });
 
@@ -116,7 +120,7 @@ export function summarise(d: Diagnostic): Summary {
       return [role, { count: t.length, perSecond: (ms.length / (t.at(-1)! - t[0]!)) * 1000, medianMs: quantile(ms, 0.5), p99Ms: quantile(ms, 0.99), maxMs: max(ms) }];
     }));
 
-    const stationary = d.info.stationary ? stationaryMetrics(accepted.flatMap((p) => (p.record!.valid ? [{ t: p.input.t, q: p.input.q }] : []))) : null;
+    const stationary = d.info.stationary ? stationaryMetrics(accepted.flatMap((p) => (p.record!.valid && p.record!.evidenceKind !== 'repeat' ? [{ t: measuredAt(p.input), q: p.input.q }] : []))) : null;
     const [p95, p99] = [quantile(callbackMs, 0.95), quantile(callbackMs, 0.99)];
     const fps = 1000 / period;
     // Only the glasses through the SDK can meet or miss a criterion. A simulation cannot.
@@ -130,7 +134,7 @@ export function summarise(d: Diagnostic): Summary {
       hiddenPeriods: edges.filter((e) => e.hidden).length,
       display: { fps, frames: frames.length, workP95Ms: quantile(frames.map((f) => f.workMs), 0.95) },
       callbacks: {
-        count: accepted.length, duplicates: countDuplicates(poses), perSecond, medianMs: quantile(callbackMs, 0.5),
+        count: accepted.length, duplicates: batched ? accepted.filter((p) => p.record!.evidenceKind === 'repeat').length : countDuplicates(poses), perSecond, medianMs: quantile(callbackMs, 0.5),
         p95Ms: p95, p99Ms: p99, maxMs: max(callbackMs), p95Periods: p95 / period, p99Periods: p99 / period,
       },
       pose: {
@@ -154,6 +158,8 @@ export function summarise(d: Diagnostic): Summary {
   };
 }
 
-/** Two callbacks of one session in one animation frame: a second SDK loop. */
+const measuredAt = (i: PoseInput): number => (i.production ? deviceTime(i.production) : i.t);
+
+/** Snapshot sources: two callbacks of one session in one animation frame: a second SDK loop. */
 const countDuplicates = (poses: Diagnostic['poses']): number =>
   poses.filter((p, i) => i > 0 && p.input.tFrame !== null && p.input.tFrame === poses[i - 1]!.input.tFrame).length;

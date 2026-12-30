@@ -8,7 +8,10 @@ export const FRAME = 1000 / 60;
 export const SAMPLE_MS = 5;
 
 export const source = (productionIds: boolean): SourceInfo =>
-  ({ kind: 'synthetic', label: 'test', productionIds, requestedHz: 240, selectedHz: 240 });
+  ({
+    kind: 'synthetic', label: 'test', productionIds, delivery: 'snapshot', sampleIntervalMs: productionIds ? SAMPLE_MS : null,
+    requestedHz: 240, selectedHz: 240,
+  });
 
 /**
  * Drives the engine frame by frame with an explicit device model: the sensor measures every SAMPLE_MS while
@@ -26,6 +29,8 @@ export class Rig {
   yaw = 0;
   readonly delivered: Quat[] = [];
   private readonly ids: boolean;
+  private lastTick = 0;
+  private count = 0;
   private slot: { q: Quat; production: Production } = { q: [0, 0, 0, 0], production: { seq: -1, tMs: 0 } };
 
   constructor(ids: boolean, cfg: W0Config = DEFAULT_CONFIG) {
@@ -40,10 +45,14 @@ export class Rig {
   }
 
   measure(): void {
-    const seq = Math.floor(this.t / SAMPLE_MS);
-    if (!this.sensorLive || !this.sdkLive || seq === this.slot.production.seq) return;
-    const q = fromZyx(100 + this.yaw + this.noiseDeg * Math.sin(seq * 1.7), 0, 0);
-    this.slot = { q, production: { seq, tMs: seq * SAMPLE_MS } };
+    const tick = Math.floor(this.t / SAMPLE_MS);
+    const made = tick - this.lastTick;
+    this.lastTick = tick;
+    if (!this.sensorLive || made === 0) return;
+    this.count += made; // a paused sensor numbers nothing
+    if (!this.sdkLive) return;
+    const q = fromZyx(100 + this.yaw + this.noiseDeg * Math.sin(tick * 1.7), 0, 0);
+    this.slot = { q, production: { seq: this.count, tMs: tick * SAMPLE_MS } };
   }
 
   /** One animation frame: advance time, let the sensor run, deliver the slot. */

@@ -1,7 +1,7 @@
 /** Turns a native-rate trace into what a page would see: one snapshot per animation frame, optionally with faults. */
 import type { W0Config } from '../core/config.ts';
 import { Engine, type EngineEvent } from '../core/engine.ts';
-import type { EngineInput, SourceInfo } from '../core/types.ts';
+import type { Delivery, EngineInput, SourceInfo } from '../core/types.ts';
 import { prng, type Sample, type Trace } from './trace.ts';
 
 export type Schedule = { readonly hz: number } | { readonly variableMs: readonly [number, number] };
@@ -28,13 +28,21 @@ export function frameTimes(s: Schedule, from: number, to: number, seed: number):
   return out;
 }
 
-export const syntheticSource = (ids: boolean): SourceInfo =>
-  ({ kind: 'synthetic', label: 'labelled trace', productionIds: ids, requestedHz: 240, selectedHz: 240 });
+/** Mean interval of a trace: the `m` that the native gap rule uses. */
+export const sampleInterval = ({ samples }: Trace): number => (samples.at(-1)!.tMs - samples[0]!.tMs) / (samples.length - 1);
+
+export const syntheticSource = (trace: Trace, ids: boolean, delivery: Delivery = 'snapshot'): SourceInfo => ({
+  kind: 'synthetic', label: delivery === 'batched' ? 'labelled trace, full samples' : 'labelled trace', productionIds: ids, delivery,
+  sampleIntervalMs: ids ? sampleInterval(trace) : null, requestedHz: 240, selectedHz: 240,
+});
+
+/** Samples that a paused sensor would have made. The ones after the pause are numbered without a hole. */
+export const pauseSensor = (trace: Trace, at: number, ms: number): Sample[] =>
+  trace.samples.filter((s) => s.tMs < at || s.tMs >= at + ms).map((s, seq) => ({ ...s, seq }));
 
 export function frameInputs(trace: Trace, frames: readonly number[], opts: { ids: boolean; fault?: Fault }): EngineInput[] {
   const { ids, fault } = opts;
-  const samples = fault?.kind === 'sensor'
-    ? trace.samples.filter((s) => s.tMs < fault.at || s.tMs >= fault.at + fault.ms) : trace.samples;
+  const samples = fault?.kind === 'sensor' ? pauseSensor(trace, fault.at, fault.ms) : trace.samples;
   const end = fault ? fault.at + fault.ms : 0;
   let k = -1;
   /** The newest sample produced by time t. */
@@ -42,7 +50,7 @@ export function frameInputs(trace: Trace, frames: readonly number[], opts: { ids
     while (k + 1 < samples.length && samples[k + 1]!.tMs <= t) k++;
     return samples[k];
   };
-  const inputs: EngineInput[] = [{ type: 'session_start', t: frames[0] ?? 0, session: 1, source: syntheticSource(ids) }];
+  const inputs: EngineInput[] = [{ type: 'session_start', t: frames[0] ?? 0, session: 1, source: syntheticSource(trace, ids) }];
   let captured = false;
   let flushed = 0;
   for (const t of frames) {

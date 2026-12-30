@@ -83,7 +83,7 @@ Unit tests need no glasses. Hardware tests are opt-in; run them only with the gl
 | [sdk-notes.md](docs/sdk-notes.md) | Verified SDK and device behaviour vs the documentation |
 | [bench-checklist.md](docs/bench-checklist.md) | G0 bench procedure (run with the operator) |
 | [bench-report.md](docs/bench-report.md) | Results so far (preliminary) |
-| [w0-report.md](docs/w0-report.md) | W0: pose freshness in Chromium, with its [fixture checklist](docs/w0-fixture-checklist.md) |
+| [w0-report.md](docs/w0-report.md) | W0: pose freshness in Chromium, with its [fixture checklist](docs/w0-fixture-checklist.md) and [native adapter design](docs/w0-native-adapter-design.md) |
 | [threats-to-validity.md](docs/threats-to-validity.md) | Engineering observations for the research team |
 
 ## Layout

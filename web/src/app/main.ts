@@ -1,5 +1,5 @@
 /** The W0 diagnostic page: wires sources, engine, view and controls. All decisions about control are in core/. */
-import { DEFAULT_CONFIG, withPolicy } from '../core/config.ts';
+import { DEFAULT_CONFIG, TICK_MS, withPolicy } from '../core/config.ts';
 import type { EngineEvent, Status, Tracking } from '../core/engine.ts';
 import { quantile } from '../core/stats.ts';
 import type { Command, EngineInput, EvidencePolicy } from '../core/types.ts';
@@ -13,9 +13,10 @@ import { importFiles } from '../record/import.ts';
 import { readZip, writeZip } from '../record/zip.ts';
 import { buildTrace } from '../replay/trace.ts';
 import { HeadScene, type Tone } from './scene.ts';
-import { RecordingPlayer, SyntheticSource } from './sources.ts';
+import { RecordingPlayer, SyntheticSource, type DemoMode } from './sources.ts';
 
-type Kind = 'synthetic-ids' | 'synthetic' | 'web-sdk' | 'recording';
+const DEMOS = { 'synthetic-ids': 'ids', 'synthetic-batched': 'batched', synthetic: 'no-ids' } as const satisfies Record<string, DemoMode>;
+type Kind = keyof typeof DEMOS | 'web-sdk' | 'recording';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const select = (id: string): HTMLSelectElement => $<HTMLSelectElement>(id);
@@ -68,7 +69,6 @@ function fail(what: string, e: unknown): void {
 
 async function start(): Promise<void> {
   say('');
-  if (kind() === 'recording') return $<HTMLInputElement>('file').click();
   if (!run.started) {
     run = newRun();
     synthetic = null;
@@ -76,8 +76,10 @@ async function start(): Promise<void> {
     $('log').replaceChildren();
   }
   exported = false;
-  if (kind() === 'web-sdk') await sdk?.start(Number(select('rate').value)).catch((e: unknown) => fail('Connect failed', e));
-  else (synthetic ??= new SyntheticSource(buildTrace(), kind() === 'synthetic-ids', (i) => run.push(i))).start(now());
+  const source = kind();
+  if (source === 'recording') return $<HTMLInputElement>('file').click();
+  if (source === 'web-sdk') await sdk?.start(Number(select('rate').value)).catch((e: unknown) => fail('Connect failed', e));
+  else (synthetic ??= new SyntheticSource(buildTrace(), DEMOS[source], (i) => run.push(i))).start(now());
   controls();
 }
 
@@ -187,8 +189,9 @@ addEventListener('pagehide', () => stopAll('pagehide'));
 addEventListener('beforeunload', (e) => { if (kind() === 'web-sdk' && run.started && !exported) e.preventDefault(); });
 addEventListener('error', (e) => run.note(now(), `error: ${e.message}`));
 addEventListener('unhandledrejection', (e) => run.note(now(), `error: ${text(e.reason)}`));
-// Callbacks stop when the SDK loop or the display stops, so silence has to be noticed by a timer.
-setInterval(() => push({ type: 'tick', t: now() }), 50);
+// Callbacks stop when the SDK loop or the display stops, and data ages without any callback: a timer has to notice both.
+// It is much shorter than the limits (50 and 100 ms), since output can outlive a limit by one interval.
+setInterval(() => push({ type: 'tick', t: now() }), TICK_MS);
 
 // -------------------------------------------------------------------- view
 const TONES: Readonly<Record<Tracking, Tone>> = { VERIFIED: 'ok', UNVERIFIED: 'warn', STALE: 'bad', NO_VALID_POSE: 'bad', NO_SESSION: 'bad' };
@@ -198,7 +201,7 @@ const LABELS: Readonly<Record<Tracking, string>> = {
 const REASONS: Readonly<Record<string, string>> = {
   disabled: 'output stopped, re-arm to continue', no_session: 'not connected', hidden: 'page hidden', no_valid_pose: 'no valid pose yet',
   last_sample_invalid: 'last pose invalid', evidence_unverified: 'the source gives no proof that a pose is new', quarantine: 'waiting after an interruption',
-  no_current_evidence: 'no new measurement', neutral_capture: 'capturing neutral, hold still', no_neutral: 'neutral not captured',
+  stale: 'the newest measurement is over 100 ms old', no_current_evidence: 'no new measurement', neutral_capture: 'capturing neutral, hold still', no_neutral: 'neutral not captured',
 };
 const f = (v: number | undefined | null, digits = 1): string => (v == null || !Number.isFinite(v) ? '–' : v.toFixed(digits));
 
@@ -225,10 +228,12 @@ function readout(s: Status, t: number): void {
   const info = run.inputs.findLast((r) => r.input.type === 'session_start')?.input;
   const source = info?.type === 'session_start' ? info.source : null;
   const since = (rows: readonly { t: number }[]): number[] => rows.slice(1).map((r, i) => r.t - rows[i]!.t);
-  const recentPoses = run.poses.slice(-240).filter((p) => p.input.t > t - 2000).map((p) => ({ t: p.input.t }));
+  const recentPoses = run.poses.slice(-600).map((p) => ({ t: p.input.t })) // a batch is one delivery
+    .filter((p, i, all) => p.t > t - 2000 && (source?.delivery !== 'batched' || p.t !== all[i - 1]?.t));
   const recentFrames = run.frames.slice(-240).filter((r) => r.tFrame > t - 2000).map((r) => ({ t: r.tFrame }));
   const [callback, frame] = [since(recentPoses), since(recentFrames)];
   const changed = run.poses.findLast((p, i) => i > 0 && p.input.q.some((v, k) => v !== run.poses[i - 1]!.input.q[k]));
+  const produced = source?.productionIds && run.poses.findLast((p) => p.input.production && p.record?.valid);
   const reports = run.reports.slice(-4000).filter((r) => r.tArrival > t - 1000);
   const neutral = s.neutral && { verified: 'verified', 'pose-change': 'pose kept changing, not verified', unverified: 'UNVERIFIED: the pose did not change' }[s.neutral.evidence];
   const rows: [string, string][] = [
@@ -241,10 +246,11 @@ function readout(s: Status, t: number): void {
     ['Gesture', `${s.state}${s.candidate ? ` ${s.candidate}` : ''}${s.progress ? ` ${Math.round(s.progress * 100)}%` : ''}`],
     ['Display', `${f(1000 / quantile(frame, 0.5))} fps`],
     ['Callback interval', `${f(quantile(callback, 0.5))} ms median, ${f(quantile(callback, 0.99))} ms p99`],
+    ['Data age', produced ? `${f(t - produced.input.production!.tMs, 0)} ms` : 'unknown'],
     ['Pose last changed', changed ? `${f(t - changed.input.t, 0)} ms ago` : '–'],
     ['HID reports', reports.length ? `${reports.length}/s (transport only)` : 'none'],
     ['Interruptions', String(s.counters.interruptions)],
-    ['Discarded', `${s.counters.staleSessionCallbacks} late, ${s.counters.duplicateCallbacks} duplicate, ${s.counters.oldInputs} old, ${s.counters.invalid} invalid`],
+    ['Discarded', `${s.counters.staleSessionCallbacks} late, ${s.counters.duplicateCallbacks + s.counters.duplicateSamples} duplicate, ${s.counters.oldInputs} old, ${s.counters.invalid} invalid`],
   ];
   $('readout').replaceChildren(...rows.flatMap(([k, v]) => {
     const [dt, dd] = [document.createElement('dt'), document.createElement('dd')];

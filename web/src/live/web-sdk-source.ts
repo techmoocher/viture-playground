@@ -114,7 +114,7 @@ export class WebSdkSource {
       };
       hid.addEventListener('disconnect', onUnplug);
       this.info = {
-        kind: 'web-sdk', label: `VITURE Web SDK ${runtime.version}, ${device.productName}`, productionIds: false,
+        kind: 'web-sdk', label: `VITURE Web SDK ${runtime.version}, ${device.productName}`, productionIds: false, delivery: 'snapshot', sampleIntervalMs: null,
         requestedHz, selectedHz: rate.hz,
       };
       this.session = s = { id, device, detach: () => { stopReports(); hid.removeEventListener('disconnect', onUnplug); } };

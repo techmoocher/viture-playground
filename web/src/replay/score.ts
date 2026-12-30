@@ -13,13 +13,13 @@ export interface Comparison {
   readonly byCategory: Readonly<Partial<Record<Category, { windows: number; agree: number }>>>;
 }
 
-/** Commits grouped by selection window [tStart, next tStart). */
-export function windows(commits: readonly Commit[], selections: readonly Selection[]): Commit[][] {
-  const out: Commit[][] = selections.map(() => []);
+/** Commits grouped by selection window [tStart, next tStart), by commit time or by another time `at`. */
+export function windows<C extends Commit>(commits: readonly C[], selections: readonly Selection[], at = (c: C): number => c.t): C[][] {
+  const out: C[][] = selections.map(() => []);
   let k = 0;
   for (const c of commits) {
-    while (k + 1 < selections.length && c.t >= selections[k + 1]!.tStart) k++;
-    if (c.t >= selections[k]!.tStart) out[k]!.push(c);
+    while (k + 1 < selections.length && at(c) >= selections[k + 1]!.tStart) k++;
+    if (at(c) >= selections[k]!.tStart) out[k]!.push(c);
   }
   return out;
 }
