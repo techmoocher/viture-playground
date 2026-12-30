@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>W0 pose freshness diagnostics</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/src/app/style.css" />
+  </head>
+  <body>
+    <main>
+      <section id="stage">
+        <canvas id="scene" aria-label="Head orientation: axes and an asymmetric object"></canvas>
+        <div id="verdict" role="status"><strong id="tracking"></strong><span id="control"></span></div>
+        <p id="output" aria-live="polite"></p>
+      </section>
+      <aside>
+        <h1>W0 pose freshness</h1>
+        <p id="message" role="alert"></p>
+        <fieldset id="setup">
+          <legend>Run setup (locked once a run has data)</legend>
+          <label>Source
+            <select id="source">
+              <option value="synthetic-ids">Demo motion, with production ids</option>
+              <option value="synthetic">Demo motion, no ids (like the Web SDK)</option>
+              <option value="web-sdk">VITURE Pro, Web SDK</option>
+              <option value="recording">Exported recording</option>
+            </select>
+          </label>
+          <label>Pose rate
+            <select id="rate"><option>240</option><option>120</option><option>90</option><option>60</option></select>
+          </label>
+          <label>Control evidence
+            <select id="policy">
+              <option value="verified-only">Verified only</option>
+              <option value="pose-change">Pose change (experimental)</option>
+            </select>
+          </label>
+          <label>Load
+            <select id="load"><option>minimal</option><option>normal</option><option>heavy</option></select>
+          </label>
+          <label class="check"><input type="checkbox" id="stationary" /> Glasses untouched on a rigid support</label>
+        </fieldset>
+        <div class="buttons">
+          <button id="load-sdk">Load SDK</button>
+          <button id="start">Start</button>
+          <button id="stop">Stop</button>
+          <button id="export">Export</button>
+          <button id="new-run">New run</button>
+          <input type="file" id="file" accept=".zip" hidden />
+        </div>
+        <div class="buttons">
+          <button id="neutral"><kbd>N</kbd> Capture neutral</button>
+          <button id="reset"><kbd>R</kbd> Reset calibration</button>
+          <button id="marker"><kbd>Space</kbd> Marker</button>
+          <button id="panic"><kbd>Esc</kbd> Stop output</button>
+          <button id="rearm">Re-arm output</button>
+          <button id="fullscreen"><kbd>F</kbd> Fullscreen</button>
+        </div>
+        <div class="buttons" id="faults">
+          <button id="freeze">Freeze pose 500 ms</button>
+          <button id="block">Block page 500 ms</button>
+        </div>
+        <dl id="readout"></dl>
+        <h2>Events</h2>
+        <ol id="log"></ol>
+      </aside>
+    </main>
+    <script type="module" src="/src/app/main.ts"></script>
+  </body>
+</html>

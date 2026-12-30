@@ -1,0 +1,37 @@
+/* Black stays transparent in the glasses, so the stage has no background of its own. */
+:root { color-scheme: dark; --ok: #6fdc8c; --warn: #ffb454; --bad: #ff7a7a; --dim: #9aa4ad; --line: #2b3238; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: #000; color: #e8edf0; font: 14px/1.45 system-ui, sans-serif; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 420px; height: 100vh; }
+#stage { position: relative; overflow: hidden; }
+#scene { width: 100%; height: 100%; display: block; }
+#verdict { position: absolute; top: 20px; left: 24px; display: grid; gap: 2px; }
+#tracking { font-size: 30px; letter-spacing: 0.02em; }
+#control { color: var(--dim); max-width: 60ch; }
+#output { position: absolute; bottom: 20px; left: 24px; margin: 0; font-size: 22px; }
+[data-tone='ok'] { color: var(--ok); }
+[data-tone='warn'] { color: var(--warn); }
+[data-tone='bad'] { color: var(--bad); }
+aside { overflow-y: auto; padding: 16px; border-left: 1px solid var(--line); background: #0b0e10; }
+h1 { font-size: 17px; margin: 0 0 8px; }
+h2 { font-size: 14px; margin: 16px 0 6px; }
+#message { margin: 0 0 8px; color: var(--warn); }
+#message:empty { display: none; }
+fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 0 0 10px; padding: 8px 10px; display: grid; gap: 6px; }
+legend { color: var(--dim); padding: 0 4px; }
+label { display: grid; grid-template-columns: 110px 1fr; align-items: center; }
+label.check { display: flex; gap: 8px; }
+.buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+button, select { font: inherit; color: inherit; background: #1a2025; border: 1px solid #3a434b; border-radius: 5px; padding: 5px 9px; min-width: 0; }
+button:hover:enabled { background: #262e35; }
+button:disabled, fieldset:disabled { opacity: 0.45; }
+:focus-visible { outline: 2px solid #7db7ff; outline-offset: 1px; }
+kbd { font: inherit; color: var(--dim); }
+dl { display: grid; grid-template-columns: 140px 1fr; gap: 2px 8px; margin: 8px 0 0; font-variant-numeric: tabular-nums; }
+dt { color: var(--dim); }
+dd { margin: 0; overflow-wrap: anywhere; }
+#log { list-style: none; margin: 0; padding: 0; font: 12px/1.5 ui-monospace, monospace; }
+#log li { white-space: pre-wrap; overflow-wrap: anywhere; }
+main:fullscreen aside { display: none; }
+main:fullscreen { grid-template-columns: 1fr; background: #000; }

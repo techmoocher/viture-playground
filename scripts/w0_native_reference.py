@@ -1,0 +1,101 @@
+"""Run the reference Python GestureFSM on the W0 labelled trace and store its commits (GitHub issue #10).
+
+The gesture code lives on the Phase 2 branch, so this script extracts that exact revision with `git archive`
+into a temporary directory and runs its full pipeline (processor, tracking gate, instrument consumer) there.
+Nothing in this checkout is changed except the output fixture.
+
+    cd web && npm run trace && cd ..
+    python scripts/w0_native_reference.py
+
+Synthetic input only: the result shows what the native logic decides on this trace, not how the glasses behave.
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+REVISION = "ca0f78094f23e56abea54e07461a6a55ed31dae3"
+TRACE = REPO / "web" / ".trace" / "trace.bin"
+OUT = REPO / "web" / "test" / "fixtures" / "native-reference.json"
+HOST_OFFSET_NS = 1_000_000_000_000
+LATENCY_NS = 300_000  # constant arrival delay, so the gate sees fresh data; it does not affect device-time dwell
+
+
+def run(data: bytes) -> dict:
+    from headmusic.config import load_config, reference_rate_hz
+    from headmusic.instrument.consumer import InstrumentConsumer
+    from headmusic.instrument.fsm import GestureFSM
+    from headmusic.instrument.regions import InstrumentConfig
+    from headmusic.orientation.processor import OrientationProcessor, ProcessorConfig
+    from headmusic.pipeline import Pipeline
+    from headmusic.tracking.gate import TrackingGate
+    from headmusic.types import Command, Event, RawPoseSample
+
+    cfg = load_config()
+    gate = TrackingGate.from_config(cfg)
+    icfg = InstrumentConfig.from_config(cfg)
+    consumer = InstrumentConsumer(GestureFSM(icfg), gate)
+    consumer.max_events_kept = 10**9
+    calibrations: list[dict] = []
+    consumer_calibration = consumer.on_calibration
+    consumer.on_calibration = lambda r: (calibrations.append(r), consumer_calibration(r))
+    pipe = Pipeline(cfg, OrientationProcessor(ProcessorConfig.from_config(cfg)), gate, None, clock=None,
+                    fixed_stream_config={"selected_hz": 240, "reference_rate_hz": reference_rate_hz(cfg, "pose", 240)},
+                    consumers=[consumer])
+
+    capture_ms = struct.unpack_from("<i", data, 0)[0]
+    items: list[object] = [Event("device_connected", HOST_OFFSET_NS, {"connection_id": 1})]
+    captured = False
+    for seq, (ms, *q) in enumerate(struct.iter_unpack("<i4f", data[4:])):
+        dev = ms * 1_000_000
+        host = HOST_OFFSET_NS + dev + LATENCY_NS
+        if not captured and ms >= capture_ms:
+            captured = True
+            items.append(Command("capture_neutral", host, {}, after_seq=seq - 1))
+        items.append(RawPoseSample(seq, 1, host, dev, (0.0, 0.0, 0.0, *q)))
+    pipe.process_all(items)
+    if pipe.stats.get("consumer_error"):
+        raise RuntimeError(pipe.stats["consumer_error"])
+    accepted = [r for r in calibrations if r["accepted"]]
+    if len(accepted) != 1 or pipe.stats["invalid"] or pipe.stats["gaps"]:
+        raise RuntimeError(f"unexpected native run: {pipe.stats}")
+    return {
+        "revision": REVISION,
+        "mappingVersion": icfg.mapping_version(),
+        "traceSha256": hashlib.sha256(data).hexdigest(),
+        "samples": pipe.stats["pose_samples"],
+        "neutralAppliesFromSeq": accepted[0]["applies_from_seq"],
+        "commits": [[e["device_ts_raw"] // 1_000_000, e["chord"]] for e in consumer.events
+                    if e["event_type"] == "raw_commit"],
+    }
+
+
+def main() -> int:
+    if not TRACE.is_file():
+        print(f"{TRACE} not found: run `npm run trace` in web/ first", file=sys.stderr)
+        return 2
+    archive = subprocess.run(["git", "archive", REVISION, "src"], cwd=REPO, check=True, capture_output=True).stdout
+    with tempfile.TemporaryDirectory() as tmp:
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(tmp, filter="data")
+        sys.path.insert(0, str(Path(tmp) / "src"))
+        result = run(TRACE.read_bytes())
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    commits = result.pop("commits")
+    head = json.dumps(result, indent=1)[:-2]
+    OUT.write_text(head + ',\n "commits": [\n  ' + ",\n  ".join(json.dumps(c) for c in commits) + "\n ]\n}\n",
+                   encoding="utf-8")
+    print(f"{result['samples']} samples, {len(commits)} native commits -> {OUT.relative_to(REPO)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

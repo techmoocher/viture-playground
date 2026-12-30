@@ -83,6 +83,7 @@ Unit tests need no glasses. Hardware tests are opt-in; run them only with the gl
 | [sdk-notes.md](docs/sdk-notes.md) | Verified SDK and device behaviour vs the documentation |
 | [bench-checklist.md](docs/bench-checklist.md) | G0 bench procedure (run with the operator) |
 | [bench-report.md](docs/bench-report.md) | Results so far (preliminary) |
+| [w0-report.md](docs/w0-report.md) | W0: pose freshness in Chromium, with its [fixture checklist](docs/w0-fixture-checklist.md) |
 | [threats-to-validity.md](docs/threats-to-validity.md) | Engineering observations for the research team |
 
 ## Layout
@@ -90,7 +91,8 @@ Unit tests need no glasses. Hardware tests are opt-in; run them only with the gl
 ```
 src/headmusic/   types · config · orientation/ · tracking/ · recording/ · metrics/ · acquisition/ · pipeline · viewer/ · cli
 native/          capture_shim.c, build_shim.sh
-scripts/         setup_sdk.py
+scripts/         setup_sdk.py, setup_web_sdk.py, w0_native_reference.py
+web/             W0 Chromium diagnostics (web/README.md)
 tests/           unit tests (no hardware); tests/hardware (opt-in)
 docs/            documentation; docs/research/ protocol
 ```
