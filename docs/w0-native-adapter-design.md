@@ -1,6 +1,7 @@
 # Native pose adapter: design (issue #10)
 
-**Status (2026-12-29): design for review. Nothing of it is implemented, and no hardware was used.**
+**Status (2026-12-31): steps 1–4 are implemented with synthetic and recorded sources. No hardware was used.** The live source
+(`--source viture`) and step 5 are not built and need separate approval. Results: [w0-report.md](w0-report.md).
 
 ## Purpose
 
@@ -34,8 +35,8 @@ drop invalid samples, does not record, and never decides whether a pose may cont
 `headmusic.bridge` may import acquisition, orientation, tracking, types and config. Nothing imports `headmusic.bridge` except
 the CLI. `tests/test_architecture.py` gets both rules, plus: no `gesture`, `instrument` or `music` import in the bridge.
 
-Start: `headmusic bridge`, with `--source viture` (default), `synthetic` or `replay <session>`. The last two need no glasses.
-Only one process may own the glasses, so `view`, `record` and the page's Web SDK source are not used at the same time.
+Start: `headmusic bridge --source synthetic` or `--source replay --session <folder>`; neither needs glasses. The source starts when
+the page connects. `--source viture` is planned, not offered. Then, only one process may own the glasses, so `view`, `record` and the page's Web SDK source are not used at the same time.
 
 ## Measurement identity and time
 
@@ -60,8 +61,17 @@ therefore a lower bound of the true age. G0 measured lateness above that floor o
 1. The page sends a ping with its time `t0`. The adapter answers with its host time `h`. The page receives it at `t3`.
 2. The true offset lies in `[t0 − h, t3 − h]`. The page intersects the ranges of recent pings and widens them slowly for drift.
 3. It uses the **lower end**. The error then only makes data look older, by at most the width of the range, never fresher.
-4. No session starts before a range narrower than 5 ms exists. Pings repeat every second. An empty intersection, as after PC
-   sleep, ends the session and starts the mapping again.
+4. Every samples message carries its send time, which proves a second upper limit without waiting for a ping.
+
+**The limit is enforced all the time**, at every 10 ms tick, every frame and every message:
+
+| Event | Result |
+|---|---|
+| No answer with a round trip of 5 ms or less yet | No session starts |
+| None for 3 s, or the range grows over 5 ms | Control is blocked at once (`clock_unsynchronised`); samples are acknowledged but not used |
+| The page did not run for 250 ms (sleep, blocked page) | Blocked until a ping sent afterwards is answered |
+| A precise answer that fits | The same session continues. Neutral is kept; the key under the head must be left first |
+| An answer or message that contradicts the range | A clock jumped: the session ends, the mapping starts again, a new neutral is needed |
 
 A corrected mapping changes age only. Dwell runs on device time; this is already tested in the engine.
 
@@ -73,13 +83,19 @@ JSON text over a WebSocket on `127.0.0.1`. About 200 samples/s in at most 200 me
 |---|---|---|
 | `hello` | Page → adapter | Protocol version, token |
 | `ping` / `pong` | Page → adapter → page | `t0`; `h` |
+| `ack` | Page → adapter | Number of samples taken from the socket |
+| `welcome` | → page | Protocol version, source kind, whether diagnostics are on |
 | `stream_start` | → page | Connection number, source kind, requested and selected Hz, sample interval from the measured G0 rate |
-| `samples` | → page | Rows of `[seq, device_ns, produced_ns, qw, qx, qy, qz]` in order; `null` for a non-finite number |
+| `samples` | → page | Send time, and rows of `[seq, device_ns, produced_ns, qw, qx, qy, qz]` in order; `null` for a non-finite number |
 | `stream_end` | → page | Reason: unplugged, stopped, error |
-| `status` | → page | Waiting for device, SDK error code, dropped-sample count |
+| `status` | → page | Once a second: dropped and waiting samples |
 
 - Nanosecond times are sent as decimal strings: they can exceed what a JavaScript number holds exactly.
 - The quaternion is the SDK's own, unnormalised and in its own sign. The page validates it, as it does now.
+- **Flow control.** Socket buffers hold many seconds of samples, so a full socket would never tell the adapter that the page is stuck. At most
+  250 ms of samples may be unacknowledged and 250 ms may wait in the queue; then the oldest is dropped.
+- **Diagnostics** (`--diagnostics`, off by default) add to each sample its arrival time and the native findings, and counts to `status`.
+  The page compares them with its own verdict and shows the number of disagreements. Control never reads them.
 - **Not sent:** serial number or its hash, firmware, PID, USB path, log text.
 - An unknown version or malformed message closes the connection with a reason. Nothing is guessed.
 
@@ -99,7 +115,7 @@ Limits are the existing ones. The adapter adds none.
 | Transport stall over 100 ms | Page: age | Released; the late samples cannot act |
 | Adapter crashes or is closed | Page: socket closes, or age | Released at once |
 | Adapter hangs with the socket open | Page: age | Released at 100–110 ms |
-| Page blocked | Page, on its next input | Queue drops its oldest; age and hole both interrupt |
+| Page blocked | Page, on its next input | Queue drops its oldest; age and hole both interrupt. Until then the output stays on |
 | Page closed | Adapter: socket closes | Queue is emptied. Acquisition continues until `bridge` stops |
 | Two pages | Adapter | The second is refused |
 | Replug or PC sleep | New connection number, or the mapping check | New session, new neutral |
@@ -112,7 +128,7 @@ A local port can be reached by any web page the user has open, so all of these a
 - Bind to `127.0.0.1` only. There is no option for other interfaces.
 - Exact `Origin` allow-list (`http://localhost:5173` by default) and a check of the `Host` header.
 - A random token per start, printed in the terminal, typed into the page and sent in `hello`. It is not put in a URL or log.
-- One client. No command can reach the glasses: the page can only say hello, ping and close.
+- One client. No command can reach the glasses: the page can only say hello, ping, acknowledge and close.
 
 ## Delay budget
 
@@ -125,8 +141,9 @@ From the batched simulation in the [report](w0-report.md). The limits stay at 20
 | Per frame, 60 Hz | about 11 ms |
 | Per frame, 7–40 ms frames | about 3 ms |
 
-Known part: the acquisition thread drains every 5 ms, so a sample waits 0–5 ms. Socket and browser event-loop time are
-**unknown** until measured. Target for the software-only measurement below: p99 of capture-to-page delay ≤ 10 ms.
+Known part: the acquisition thread drains every 5 ms, so a sample waits 0–5 ms. Target for the software-only measurement: p99 of
+capture-to-page delay ≤ 10 ms. Measured over 10 min on Linux: 8.2 ms in Node, which meets it, and 28.1 ms in the
+Chromium page, which **misses it** because its main thread is busy drawing. Details are in the report.
 
 ## Alternatives
 
@@ -138,10 +155,10 @@ Known part: the acquisition thread drains every 5 ms, so a sample waits 0–5 ms
 | Native messaging or an extension | An installation per browser; harder to test |
 | Move the gesture engine into the adapter | Breaks the required separation, and the page could no longer show why it blocks |
 
-**Proposed dependency:** the `websockets` package, as an optional extra (`pip install -e .[bridge]`). Core install stays NumPy only.
-Its licence and current version are to be checked when it is added.
+**Dependency:** the `websockets` package (BSD-3-Clause, no dependencies of its own), as an optional extra (`pip install -e .[bridge]`).
+The core install stays NumPy only.
 
-## Implementation and test plan, once approved
+## Implementation and test plan: steps 1–4 are done
 
 | Step | Content | Done when |
 |---|---|---|
@@ -156,10 +173,9 @@ behaviour. The live source works on Windows only, because the shim does; steps 1
 
 ## Open questions for the review
 
-1. **Duplicate timestamps.** About one per 10 s at 240 Hz releases a held chord and rejects about one calibration in four (3 s window).
-   Proposal: keep the native reset for now, and decide "skip" (native question Q12) for both sides together.
-2. **Dependency.** Is `websockets` as an optional extra acceptable?
-3. **Which clock-range limit?** 5 ms is proposed. It adds up to 5 ms to the reported age, never less.
+1. **Duplicate timestamps.** Now measured; see the report. Decide for both sides together (native question Q12).
+2. **Live source.** May `--source viture` be added, and step 5 be run?
+3. **Clock limits.** 5 ms range, 3 s expiry and 250 ms check gap are engineering choices, not validated limits.
 4. **Recording.** Should a run be recorded natively as well, for comparison? Proposal: no. The page's export already holds sequence
    numbers, device and production times.
 5. **Hosted page.** A page from a public site would face Chromium's local-network rules, and VITURE's licence is not reviewed.

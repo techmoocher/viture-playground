@@ -28,7 +28,7 @@ export type Delivery = 'snapshot' | 'batched';
 export type EvidencePolicy = 'verified-only' | 'pose-change';
 
 export interface SourceInfo {
-  readonly kind: 'web-sdk' | 'synthetic' | 'recording';
+  readonly kind: 'web-sdk' | 'native-adapter' | 'synthetic' | 'recording';
   readonly label: string;
   /** True only if the source documents a per-pose production identity. */
   readonly productionIds: boolean;
@@ -57,6 +57,8 @@ export type EngineInput =
       readonly sdkEuler: readonly [number, number, number] | null;
       readonly production: Production | null;
     }
+  /** The source's clock mapping was lost (a problem) or proven again (null). Sources on the page clock never send it. */
+  | { readonly type: 'clock'; readonly t: number; readonly session: number; readonly problem: string | null }
   | { readonly type: 'visibility'; readonly t: number; readonly hidden: boolean }
   | { readonly type: 'command'; readonly t: number; readonly command: Command }
   | { readonly type: 'tick'; readonly t: number };

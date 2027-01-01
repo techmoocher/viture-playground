@@ -11,6 +11,7 @@ import type { EvidencePolicy, Production, Quat } from './types.ts';
 export type EvidenceKind =
   | 'measured' // production identity advanced: a new measurement, even if the pose is identical
   | 'repeat' // same production identity as before: nothing new
+  | 'duplicate' // a new measurement number with the previous device timestamp: invalid, but see duplicateTimestamp
   | 'regressed' // production identity went backwards or is inconsistent: invalid
   | 'first' // first snapshot of a session without identity: may be zeros or a leftover pose
   | 'changed' // no identity, value differs from the previous snapshot
@@ -28,11 +29,18 @@ export class EvidenceTracker {
     this.prevP = null;
   }
 
+  /** True if `p` is numbered directly after the last measurement. */
+  follows(p: Production): boolean { return this.prevP !== null && p.seq === this.prevP.seq + 1; }
+
+  /** Passes over a duplicate: the next sample is compared with the same device time, but follows this number. */
+  skip(p: Production): void { this.prevP = { ...this.prevP!, seq: p.seq }; }
+
   classify(q: Quat, production: Production | null): EvidenceKind {
     if (production) {
       const p = this.prevP;
       if (p && production.seq === p.seq) return 'repeat';
-      if (p && (production.seq < p.seq || deviceTime(production) <= deviceTime(p))) return 'regressed';
+      if (p && production.seq > p.seq && deviceTime(production) === deviceTime(p)) return 'duplicate';
+      if (p && (production.seq < p.seq || deviceTime(production) < deviceTime(p))) return 'regressed';
       this.prevP = production;
       return 'measured';
     }

@@ -11,6 +11,7 @@ Synthetic input only: the result shows what the native logic decides on this tra
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import io
 import json
@@ -25,11 +26,14 @@ REPO = Path(__file__).resolve().parents[1]
 REVISION = "ca0f78094f23e56abea54e07461a6a55ed31dae3"
 TRACE = REPO / "web" / ".trace" / "trace.bin"
 OUT = REPO / "web" / "test" / "fixtures" / "native-reference.json"
+DUPLICATES = TRACE.with_name("duplicates.bin")
+DUPLICATES_OUT = OUT.with_name("native-duplicates.json")
 HOST_OFFSET_NS = 1_000_000_000_000
 LATENCY_NS = 300_000  # constant arrival delay, so the gate sees fresh data; it does not affect device-time dwell
 
 
-def run(data: bytes) -> dict:
+def run(data: bytes, duplicate_timestamp: str | None = None) -> dict:
+    """duplicate_timestamp: None = a clean trace with the defaults; "reset" or "skip" = a trace with duplicates."""
     from headmusic.config import load_config, reference_rate_hz
     from headmusic.instrument.consumer import InstrumentConsumer
     from headmusic.instrument.fsm import GestureFSM
@@ -39,7 +43,7 @@ def run(data: bytes) -> dict:
     from headmusic.tracking.gate import TrackingGate
     from headmusic.types import Command, Event, RawPoseSample
 
-    cfg = load_config()
+    cfg = load_config(overrides={"instrument": {"duplicate_timestamp": duplicate_timestamp}} if duplicate_timestamp else None)
     gate = TrackingGate.from_config(cfg)
     icfg = InstrumentConfig.from_config(cfg)
     consumer = InstrumentConsumer(GestureFSM(icfg), gate)
@@ -65,7 +69,7 @@ def run(data: bytes) -> dict:
     if pipe.stats.get("consumer_error"):
         raise RuntimeError(pipe.stats["consumer_error"])
     accepted = [r for r in calibrations if r["accepted"]]
-    if len(accepted) != 1 or pipe.stats["invalid"] or pipe.stats["gaps"]:
+    if len(accepted) != 1 or bool(pipe.stats["invalid"]) != bool(duplicate_timestamp) or pipe.stats["gaps"]:
         raise RuntimeError(f"unexpected native run: {pipe.stats}")
     return {
         "revision": REVISION,
@@ -79,20 +83,32 @@ def run(data: bytes) -> dict:
 
 
 def main() -> int:
-    if not TRACE.is_file():
-        print(f"{TRACE} not found: run `npm run trace` in web/ first", file=sys.stderr)
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--trace", type=Path, help="print the native commits of this trace file as JSON and write no fixture")
+    ap.add_argument("--duplicates", choices=["reset", "skip"], help="the trace has duplicate timestamps: native setting to use")
+    args = ap.parse_args()
+    if not args.trace and not (TRACE.is_file() and DUPLICATES.is_file()):
+        print(f"{TRACE.parent} is incomplete: run `npm run trace` in web/ first", file=sys.stderr)
         return 2
     archive = subprocess.run(["git", "archive", REVISION, "src"], cwd=REPO, check=True, capture_output=True).stdout
     with tempfile.TemporaryDirectory() as tmp:
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(tmp, filter="data")
         sys.path.insert(0, str(Path(tmp) / "src"))
+        if args.trace:
+            print(json.dumps(run(args.trace.read_bytes(), args.duplicates)["commits"]))
+            return 0
         result = run(TRACE.read_bytes())
+        data = DUPLICATES.read_bytes()
+        duplicates = {policy: run(data, policy)["commits"] for policy in ("reset", "skip")}
     OUT.parent.mkdir(parents=True, exist_ok=True)
     commits = result.pop("commits")
     head = json.dumps(result, indent=1)[:-2]
     OUT.write_text(head + ',\n "commits": [\n  ' + ",\n  ".join(json.dumps(c) for c in commits) + "\n ]\n}\n",
                    encoding="utf-8")
+    rows = [f' "{k}": [\n  ' + ",\n  ".join(json.dumps(c) for c in v) + "\n ]" for k, v in duplicates.items()]
+    DUPLICATES_OUT.write_text(f'{{\n "revision": "{REVISION}",\n "traceSha256": "{hashlib.sha256(data).hexdigest()}",\n'
+                              + ",\n".join(rows) + "\n}\n", encoding="utf-8")
     print(f"{result['samples']} samples, {len(commits)} native commits -> {OUT.relative_to(REPO)}")
     return 0
 

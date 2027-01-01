@@ -28,10 +28,13 @@ button:hover:enabled { background: #262e35; }
 button:disabled, fieldset:disabled { opacity: 0.45; }
 :focus-visible { outline: 2px solid #7db7ff; outline-offset: 1px; }
 kbd { font: inherit; color: var(--dim); }
-dl { display: grid; grid-template-columns: 140px 1fr; gap: 2px 8px; margin: 8px 0 0; font-variant-numeric: tabular-nums; }
+dl { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 2px 8px; margin: 8px 0 0; font-variant-numeric: tabular-nums; }
 dt { color: var(--dim); }
-dd { margin: 0; overflow-wrap: anywhere; }
+dd { margin: 0; overflow-wrap: break-word; }
 #log { list-style: none; margin: 0; padding: 0; font: 12px/1.5 ui-monospace, monospace; }
 #log li { white-space: pre-wrap; overflow-wrap: anywhere; }
 main:fullscreen aside { display: none; }
 main:fullscreen { grid-template-columns: 1fr; background: #000; }
+
+/* Their contents change often: keep each layout to the element itself. */
+#readout, #log, #verdict { contain: content; }

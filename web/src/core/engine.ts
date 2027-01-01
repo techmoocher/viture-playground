@@ -35,7 +35,7 @@ export interface EngineEvent {
   readonly type:
     | GestureEvent['type'] | 'session_start' | 'session_end' | 'interruption' | 'neutral_capture'
     | 'calibration_reset' | 'marker' | 'panic' | 'rearm' | 'visibility' | 'pose_rejected' | 'late_callback_discarded'
-    | 'duplicate_callback' | 'duplicate_sample';
+    | 'duplicate_callback' | 'duplicate_sample' | 'duplicate_skipped';
   readonly state: GestureState;
   readonly chord: string | null;
   readonly activeChord: string | null;
@@ -60,6 +60,8 @@ export interface Counters {
   duplicateCallbacks: number;
   /** Batched sources: the same measurement delivered again. */
   duplicateSamples: number;
+  /** "skip-isolated" only: samples ignored because they repeat a device timestamp. */
+  duplicatesSkipped: number;
   hiddenCallbacks: number;
   oldInputs: number;
 }
@@ -105,7 +107,7 @@ const INTERVAL_WINDOW = 15;
 
 const zeroCounters = (): Counters => ({
   poses: 0, invalid: 0, evidenceFrames: 0, blindFrames: 0, interruptions: 0, staleSessionCallbacks: 0,
-  duplicateCallbacks: 0, duplicateSamples: 0, hiddenCallbacks: 0, oldInputs: 0,
+  duplicateCallbacks: 0, duplicateSamples: 0, duplicatesSkipped: 0, hiddenCallbacks: 0, oldInputs: 0,
 });
 
 export class Engine {
@@ -143,6 +145,8 @@ export class Engine {
   private lastSeq = 0; // measurement number of lastEvidence
   private newestProduced: number | null = null; // production time (page clock) of the newest valid measurement
   private aged = false; // its age has already interrupted
+  private clockLost = false; // production times cannot be trusted now
+  private lastSkip = -Infinity; // device time of the last skipped duplicate
   private lastEvidenceCallback: number | null = null;
   private blind = false; // a frame without evidence came since the last evidence
   private evidenceClock = 0;
@@ -164,6 +168,11 @@ export class Engine {
       case 'tick': return this.onTick(i.t);
       case 'command': this.onCommand(i.command); return true;
       case 'visibility': this.onVisibility(i.hidden); return true;
+      case 'clock':
+        if (i.session !== this.session) return true;
+        if (i.problem) this.interrupt(`clock_${i.problem}`, i.t);
+        this.clockLost = i.problem !== null;
+        return true;
       case 'session_start':
         if (this.session !== null) this.endSession('session_replaced');
         if (i.source.delivery === 'batched' && !(i.source.productionIds && i.source.sampleIntervalMs! > 0)) {
@@ -234,7 +243,14 @@ export class Engine {
     const { q, flags, kind } = this.validate(i);
     const valid = flags.every((f) => f === 'norm_deviation');
     const p = i.production;
-    if (!valid) {
+    if (this.skippable(q, flags, kind, p)) {
+      // Neither advances nor resets anything, like the native option "skip", and is left out of a calibration.
+      this.tracker.skip(p!);
+      this.lastSkip = deviceTime(p!);
+      if (this.lastEvidence !== null) this.lastSeq = p!.seq;
+      this.counters.duplicatesSkipped++;
+      this.emit('duplicate_skipped', 'isolated', { seq: p!.seq });
+    } else if (!valid) {
       this.counters.invalid++;
       if (this.lastValid !== false) this.emit('pose_rejected', flags.join('|'));
       this.lastValid = false;
@@ -265,6 +281,14 @@ export class Engine {
       valid, flags, evidenceKind: kind, authorised: authorises(kind, this.config.policy), quat: q, quatRel,
       euler: quatRel && toZyx(quatRel), neutralId: this.neutral?.id ?? null,
     };
+  }
+
+  /** EXPERIMENTAL, off by default: a duplicate timestamp is the sample's only fault, and it stands alone. */
+  private skippable(q: Quat | null, flags: readonly string[], kind: EvidenceKind, p: Production | null): boolean {
+    return this.config.duplicateTimestamp === 'skip-isolated' && kind === 'duplicate' && this.lastValid === true
+      && q !== null && flags.every((f) => f === 'duplicate_timestamp' || f === 'norm_deviation')
+      && this.tracker.follows(p!) && angleDeg(this.lastValidQ!, q) <= this.config.flags.tauJumpDeg
+      && deviceTime(p!) - this.lastSkip > this.config.freshness.duplicateIsolationMs;
   }
 
   /** New evidence. Returns false if it only ends a gap and must not be used itself. */
@@ -331,6 +355,7 @@ export class Engine {
     const kind = this.tracker.classify(i.q, i.production);
     if (this.source?.productionIds && !i.production) flags.push('missing_production');
     if (kind === 'regressed') flags.push('production_regressed');
+    if (kind === 'duplicate') flags.push('duplicate_timestamp');
     if (i.production && !(i.production.tMs <= i.t + this.config.freshness.futureToleranceMs)) flags.push('production_in_future');
     const trusted = flags.length === 0; // so far only the sample's identity was judged
     if (!i.production && this.leftover) {
@@ -427,7 +452,8 @@ export class Engine {
     this.leftover = this.lastRaw;
     this.session = this.source = this.neutral = this.last = null;
     this.lastQ = this.lastValidQ = this.lastValid = this.lastFrame = this.lastCallback = this.newestProduced = null;
-    this.aged = false;
+    this.aged = this.clockLost = false;
+    this.lastSkip = -Infinity;
     this.watermark = this.controlAfter = this.quarantineUntil = -Infinity;
     this.tracker.reset();
     this.intervals.length = 0;
@@ -492,7 +518,7 @@ export class Engine {
   }
 
   private evidenceCurrent(now: number): boolean {
-    if (this.tooOld(now) || this.lastEvidenceCallback === null) return false;
+    if (this.clockLost || this.tooOld(now) || this.lastEvidenceCallback === null) return false;
     return this.source?.delivery === 'batched' || now - this.lastEvidenceCallback <= this.config.freshness.maxEvidenceGapMs;
   }
 
@@ -504,6 +530,7 @@ export class Engine {
     if (this.hidden) r.push('hidden');
     if (!this.lastValidQ) r.push('no_valid_pose');
     if (this.lastValid === false) r.push('last_sample_invalid');
+    if (this.clockLost) r.push('clock_unsynchronised');
     if (!this.evidenceCapable()) r.push('evidence_unverified');
     else if (now < this.quarantineUntil) r.push('quarantine');
     else if (this.tooOld(now)) r.push('stale');

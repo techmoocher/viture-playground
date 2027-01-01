@@ -55,6 +55,7 @@ Research protocol: [docs/research/](docs/research/).
 | `headmusic view [--record] [--script r6a\|r6b\|r6c]` | Live yaw/pitch/roll, tilt from upright (placement aid), neutral capture (`N`), segment marks, tracking-gate status; `--script` runs a guided bench script (Space for every action) |
 | `headmusic replay <session> --reprocess` | Offline reprocessing; checks byte-identity with the live output |
 | `headmusic replay <session> --view [--speed 1]` | Replay into the viewer, no glasses needed |
+| `headmusic bridge --source synthetic\|replay` | Local pose adapter for the W0 page ([web/README.md](web/README.md)); this computer only, opens no glasses. Needs `pip install -e .[bridge]` |
 | `headmusic analyze <session> [--stationary]` | Timing, jitter and drift report, plus per-segment net rotation for the bench checks (`analysis/report.md`) |
 | `headmusic export <session>` | Denormalised per-row export with protocol §10 fields |
 | `headmusic synth <scenario>` | Deterministic synthetic session: stationary, faults, reconnect, sign_flip, yaw_wrap, dropped, sustained_loss |
@@ -89,7 +90,7 @@ Unit tests need no glasses. Hardware tests are opt-in; run them only with the gl
 ## Layout
 
 ```
-src/headmusic/   types · config · orientation/ · tracking/ · recording/ · metrics/ · acquisition/ · pipeline · viewer/ · cli
+src/headmusic/   types · config · orientation/ · tracking/ · recording/ · metrics/ · acquisition/ · pipeline · viewer/ · bridge/ · cli
 native/          capture_shim.c, build_shim.sh
 scripts/         setup_sdk.py, setup_web_sdk.py, w0_native_reference.py
 web/             W0 Chromium diagnostics (web/README.md)

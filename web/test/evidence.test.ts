@@ -27,14 +27,15 @@ test('with production identity a held pose is still measured, and a repeat is no
   assert.equal(e.classify(A, { seq: 8, tMs: 115 }), 'measured');
   assert.equal(e.classify(A, { seq: 8, tMs: 115 }), 'repeat');
   assert.equal(e.classify(A, { seq: 7, tMs: 110 }), 'regressed');
-  assert.equal(e.classify(A, { seq: 9, tMs: 115 }), 'regressed', 'a new seq needs a later production time');
+  assert.equal(e.classify(A, { seq: 9, tMs: 115 }), 'duplicate', 'a new seq with the same device time: invalid, but told apart');
+  assert.equal(e.classify(A, { seq: 10, tMs: 114 }), 'regressed');
 });
 
 test('only production identity authorises control by default; a changed pose needs the experimental policy', () => {
   assert.equal(authorises('measured', 'verified-only'), true);
   assert.equal(authorises('changed', 'verified-only'), false);
   assert.equal(authorises('changed', 'pose-change'), true);
-  for (const k of ['first', 'unchanged', 'repeat', 'regressed'] as const) {
+  for (const k of ['first', 'unchanged', 'repeat', 'duplicate', 'regressed'] as const) {
     assert.equal(authorises(k, 'verified-only'), false);
     assert.equal(authorises(k, 'pose-change'), false);
   }

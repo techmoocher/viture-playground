@@ -1,8 +1,30 @@
 # W0 report: pose freshness in Chromium (issue #10)
 
-**Status (2026-12-29):** the hardware-independent part is complete. **No live run was made**, so every physical criterion is
-untested. The points of the first review are addressed below. W1, the native adapter and all physical runs wait for the next
-review.
+**Status (2026-12-31):** the hardware-independent part is complete, now including the native adapter (steps 1–4 of its design)
+with synthetic and recorded sources. **No live run was made**, so every physical criterion is untested. Physical runs, the
+adapter's live source, public hosting and W1 wait for separate approval.
+
+## Changes after the second review
+
+| Request | Result |
+|---|---|
+| 1. Blockage simulator | It was wrong in four ways (below). Corrected, and the matrix rerun: 5,184 batched runs, no violation |
+| 2. Duplicate timestamps | Simulated at the G0 rate: **5.7 forced releases per minute, 7.7 % of holds interrupted, 24 % of calibrations rejected**, agreement 97.1 % |
+| 3. Reset or skip | An experimental "skip isolated" policy removes nearly all of that. **The default is still reset** |
+| 4. Clock uncertainty | Enforced at every tick, frame and message, with expiry, sleep and recovery |
+| 5. Diagnostics and backlogs | `--diagnostics` sends the native findings; the page counts disagreements. A backlog is limited to about 0.5 s |
+| 6. Ten-minute benchmark | Done, 121,671 and 121,726 samples. None dropped, all native commits matched. Delay p99 8.2 ms in Node, **28.1 ms in the Chromium page, which misses the 10 ms target** |
+| 7. Limits kept | Localhost only. No glasses, no public deployment, no W1. Gesture parameters, thresholds and `ca0f780` are unchanged |
+
+**What was wrong in the blockage simulator.** The earlier result "1,728 runs, no violation" was partly untested, because:
+- a block that fell between two frames did not block anything, and the page's timer kept running;
+- timer ticks just before a block were lost;
+- an overdue frame ran at the next regular frame, not at the end of the block;
+- the timer always ran first afterwards, which a browser does not promise, and handling on arrival was not modelled.
+
+Now the page is an event loop: nothing runs during a block, and everything overdue runs at its end, in all three orders. The judge
+looks after every task, not only at ticks. One page defect came out of this: after a block a frame could draw before the timer had
+released outdated output. The page now checks age before it draws.
 
 ## Changes after the first review
 
@@ -32,7 +54,7 @@ format is refused, since its rules have changed. No real recording exists in it.
 - When a source supplies a sequence number and a production time with each pose, the same code is safe: in simulation a
   verified hold commits once and a frozen candidate never commits.
 - **Recommendation:** get timestamped poses, either from VITURE or through a small native adapter over the existing G0
-  capture. Its design is in [w0-native-adapter-design.md](w0-native-adapter-design.md).
+  capture. The adapter now exists and works without glasses; see [its design](w0-native-adapter-design.md).
 
 ## Which freshness signal can be trusted
 
@@ -50,7 +72,8 @@ format is refused, since its rules have changed. No real recording exists in it.
 - `web/`: diagnostic page (strict TypeScript, Vite, Three.js). See [web/README.md](../web/README.md).
 - `scripts/setup_web_sdk.py`: unpacks the separately obtained SDK into the git-ignored `vendor/`.
 - `scripts/w0_native_reference.py`: runs the unchanged Python gesture code of `ca0f780` on the shared trace.
-- Native code, the capture shim and existing files are unchanged, except for links in the main README.
+- `src/headmusic/bridge/`: the native adapter, started with `headmusic bridge`. Existing native modules and the capture shim are
+  unchanged, except for the new command in `cli.py`.
 
 **How dwell works here.** The native 80 ms dwell timer runs on an evidence clock. Only time covered by proof of new
 measurements counts. An interruption cancels the candidate, releases the latched output, and blocks the key under the head
@@ -70,16 +93,17 @@ These say nothing about the glasses, the SDK's real behaviour or the display pat
 
 | Check | Result |
 |---|---|
-| Web test suite | 161 passed, 0 failed |
-| Existing Python suite | 156 passed, 14 skipped (they need glasses, the shim or the Windows SDK); 5 of the 156 are new |
+| Web test suite | 242 passed, 0 failed |
+| Python suite | 199 passed, 14 skipped (they need glasses, the shim or the Windows SDK) |
 | Port against the native FSM, same trace at the native sample rate | 277 of 277 commits on the same samples |
 | Hardest case: identical quaternions, one held, one frozen at 40 ms | With ids: held commits once, frozen never. Without ids: identical output, `UNVERIFIED`, blocked |
 | SDK slot frozen while HID traffic continues | Never commits |
 | Fault matrix: sensor, SDK and main-thread stalls of 16/33/50/100/250/500 ms, all rates, 12 offsets, two modes | 5,184 runs, no stale commit, duplicate or reactivation |
-| **Batched** fault matrix: sensor, transport and page stalls and lost samples, 60 Hz, 120 Hz and variable, 12 offsets, two transports | 1,728 runs. No commit on less than 80 ms of consecutive data, no output at any 10 ms check on data over 100 ms old |
+| **Batched** fault matrix, corrected: sensor, transport and page stalls and lost samples, 60 Hz, 120 Hz and variable, 12 offsets, two transports, per frame and on arrival, three orders after a block | 5,184 runs. No commit on less than 80 ms of consecutive data, no output after any page task on data over 100 ms old |
+| Real adapter process and socket, each failure forced | 8 of 8 pass, see below |
 | Hidden tab, resume, unplug, rapid restart, panic, late and duplicate callbacks, 10 connect cycles (fake SDK) | Pass; one subscription and no overlapping SDK commands |
 | Replay of an exported recording | Identical logical events |
-| Deliberately broken rules | 59 of 59 detected. Nine of the new ones were not at first; that led to seven more tests, one stricter one and one removed special case |
+| Deliberately broken rules | Earlier rounds 59 of 59 detected. This round: 64 of 65. 14 were not detected at first, which led to new or stricter tests. The last one changes no result: it guards number precision that whole-millisecond timestamps do not need |
 
 ### Gesture agreement and added delay
 
@@ -120,7 +144,7 @@ difference on that common timeline, **not physical latency**. Reproduce with `np
 ### Every sample, timestamped, in batches
 
 A simulated adapter: all samples of the trace cross an ordered channel with delays, wait for the next animation frame and
-arrive together. **The transports are assumptions. No real one has been measured.** All rows use 8 phases of 245 selections.
+arrive together. **The transports are assumptions**; the real socket is measured further below. All rows use 8 phases of 245 selections.
 
 | Transport (delay per sample) | 60 Hz median / p95 | 120 Hz median / p95 | Variable median / p95 | On arrival median / p95 |
 |---|---|---|---|---|
@@ -141,6 +165,77 @@ Limits in ms: median 20, p95 35. "On arrival" handles each sample when it arrive
   arrival, not per frame, removes the problem, if the main thread is free between frames.
 - **Budget for a constant transport delay** (interpolated from 5 ms steps; the median limit binds first): about 11 ms at 60 Hz,
   15 ms at 120 Hz, 3 ms with variable frames (there p95 binds), 20 ms on arrival.
+
+### Duplicate device timestamps
+
+G0 saw 61 duplicates in 600 s at 240 Hz: one extra sample about 1 ms after the previous, with the same millisecond and a different
+value. The simulation adds such samples at random times, which is an assumption. 8 placements of 245 selections, local transport, on
+arrival; agreement is with native on the trace **without** duplicates. 1,000 calibrations per row.
+
+| Duplicates | Policy | Agreement % | Forced releases / min | Interrupted holds | Sound lost % | Calibrations rejected % |
+|---|---|---|---|---|---|---|
+| G0 rate | reset (default) | 97.1 | 5.73 | 147 (7.7 %) | 11.0 | 24.4 |
+| G0 rate | skip isolated | 100.0 | 0.02 | 0 | 0.1 | 0.2 |
+| 10 × G0 rate | reset | 77.7 | 23.94 | 724 (45.2 %) | 59.8 | 95.5 |
+| 10 × G0 rate | skip isolated | 97.6 | 4.69 | 132 (6.9 %) | 8.9 | 23.5 |
+| Two at once | reset | 97.0 | 5.71 | 147 (7.7 %) | 11.1 | 24.4 |
+| Two at once | skip isolated | 97.0 | 5.71 | 148 (7.8 %) | 11.1 | 24.4 |
+| Two within 50 ms | reset | 96.7 | 5.73 | 147 (7.8 %) | 11.3 | 24.7 |
+| Two within 50 ms | skip isolated | 97.3 | 5.73 | 155 (8.1 %) | 10.9 | 24.7 |
+
+- **Commit agreement hides the problem.** 97.1 % passes the 95 % minimum, yet a held chord stops about every 10 s, and one
+  calibration in four fails.
+- **"Sound lost"** is longer than the fault, because the key under the head stays blocked until the head leaves it.
+- **Skip isolated** ignores a sample only if the repeated timestamp is its sole fault, no sample is missing before it, its pose
+  did not jump, and no other duplicate was skipped in the last 100 ms. It earns no dwell time and does not renew the data's age.
+  Everything else still resets, as the two-duplicate rows show. No run of either policy broke a safety rule.
+- **Parity:** on a trace with isolated duplicates, "reset" and "skip isolated" give exactly the commits of `ca0f780` with its
+  settings `reset` and `skip`. One difference remains: native rejects a calibration with a skipped sample, W0 does not.
+- **Recommendation:** adopt skip isolated on both sides together (native question Q12), after the fixture run confirms that
+  duplicates still look as in G0. Until then the default stays.
+
+### Native adapter without glasses
+
+The page's own source, engine and recorder against a real `headmusic bridge` process over a real WebSocket.
+
+| Forced failure, while G is held | Result |
+|---|---|
+| None | Every sample once; same commits as the direct run |
+| Adapter killed | Released when the socket closes; newest data 6 ms old |
+| Adapter frozen 500 ms, socket open | Released by age at 108 ms; recovers |
+| Adapter frozen 4.5 s | Released by age at 103 ms; synchronisation expires as well |
+| Connection stalled 60 ms | Delay only, nothing lost |
+| Connection stalled 300 ms | Released by age at 101 ms; the backlog does not act |
+| Page blocked 2 s | Adapter drops the 280 oldest samples. The page releases on its first task afterwards, so output lasted 2 s (limitation 7) |
+| Sensor paused 500 ms | Released by age |
+
+**Ten-minute benchmark** (601 s, 364 selections, `npm run benchmark`). Two adapters ran at the same time on one laptop (4-core
+i5-10310U, Linux, normal desktop in use). Node shares the adapter's clock, so its delays are exact. The Chromium page can only give
+an upper bound, too long by at most its clock uncertainty (2.3 ms).
+
+| | Node client, clean trace | Page in headless Chromium 159, duplicates at the G0 rate |
+|---|---|---|
+| Delay p50 | 3.5 ms | 4.7 ms |
+| Delay p95 | 6.3 ms | 13.7 ms |
+| Delay p99 (target 10 ms) | 8.2 ms | **28.1 ms, misses** |
+| Delay maximum | 86.9 ms | 81.4 ms |
+| Samples received / dropped | 121,671 / 0 | 121,726 / 0 |
+| Interruptions while running | 0 | 55, one for each of the 55 duplicates |
+| Native commits matched / missed / extra | 412 / 0 / 0 | 413 / 0 / 0 (deciding sample differs by at most 5 ms) |
+| Clock uncertainty, highest; losses | 2.9 ms; 0 | 2.3 ms; 0 |
+| Native and page verdicts that differ | 0 | 0 |
+| Replay of the whole run | Identical | Identical |
+| Adapter: CPU, memory | 23 % of one core, at most 24 MB | 22 % of one core, at most 24 MB |
+| Client: CPU, memory | 9 % of one core, 449 MB at the end | 70 % of one core, 454 → 561 MB (all browser processes) |
+
+- **Delay** runs from the simulated SDK callback to the page's handler. Up to 5 ms of it is the adapter's own drain interval.
+- **The data never looked fresher than it was:** in Node the page took each sample as 0.2–1.4 ms older than the truth.
+- **Why the page misses the target:** the samples wait for its main thread. A trace showed layout and painting of the diagnostic panel
+  (about 10 ms, four times a second); with the panel hidden, p99 was 8.4 ms in an 8 s run. That does not explain the whole tail of the
+  ten minutes, which also holds other load on the laptop. The page had a worse defect, a needless layout on every frame, now fixed.
+- **What it means:** the gesture limits (20 ms median, 35 ms p95) are not at risk, and the maximum stayed under 100 ms, but by less
+  than 20 ms. W1 should keep heavy page work away from sample handling, for example in a worker, and measure again on Windows.
+- **Memory** grows because the whole run is kept for export, about 120,000 poses. The adapter's own memory did not grow.
 
 ### Real Chromium, synthetic motion
 
@@ -204,18 +299,22 @@ The proposed runs are in [w0-fixture-checklist.md](w0-fixture-checklist.md). Non
 4. The experimental policy cannot detect an SDK that keeps computing poses without new measurements (coasting). Whether
    it does is unknown.
 5. Without production ids the age of a pose is unknown, so the continuous age check cannot protect the Web SDK source.
-6. **Duplicate device timestamps.** G0 saw about one per 10 s at 240 Hz. As in native, each one resets the gesture, releases the
-   chord and rejects a running calibration. The trace contains none, so the 100 % above does not include this effect.
-7. Output can outlive the 100 ms limit by one 10 ms check, or by as long as the page itself is blocked.
+6. **Duplicate device timestamps** still reset by default, with the cost measured above. The 100 % of the transport table does not
+   include them.
+7. Output can outlive the 100 ms limit by one 10 ms check, or by as long as the page itself is blocked (2 s in the test above). W1's audio must therefore
+   not depend on the page's main thread to fall silent.
 8. The trace is generated. It resembles the G0 stream (rate, 1 ms timestamps, sign flips) but is not evidence about people.
-9. **Licence.** The Web SDK package contains no licence text; its demo server says "All rights reserved". Do not host the page
+9. **Adapter timing was measured on Linux with simulated samples.** Windows timers, the real capture shim and USB are not covered.
+10. If the page's clock stands still during sleep while the adapter's runs, one message already under way can look fresh. The next
+    message shows the jump and ends the session.
+11. **Licence.** The Web SDK package contains no licence text; its demo server says "All rights reserved". Do not host the page
    publicly with the SDK until VITURE's terms are reviewed. The SDK is not in Git and never enters a build.
 
 ## Proposed solutions
 
 | Option | Gives | Cost and risk |
 |---|---|---|
-| **A. Native adapter (recommended)** | Reuses G0 capture; sends `{seq, production time, quaternion}` to the page over a localhost WebSocket. The engine accepts it, in simulation. [Design](w0-native-adapter-design.md) | One small local process, clock mapping between process and page to be measured, no pure-web demo |
+| **A. Native adapter (recommended)** | Reuses G0 capture; sends `{seq, production time, quaternion}` to the page over a localhost WebSocket. The engine accepts it, in simulation. [Design](w0-native-adapter-design.md) | Built and tested without glasses. Left: the live source on Windows, and a fixture run. No pure-web demo |
 | **B. Ask VITURE** for a sequence number and device timestamp in `onPose` | Verified control in the browser alone | Outside our control. Worth asking now, in parallel |
 | **C. Pose change as evidence** | Browser-only, experimental | Only if the fixture shows that a still pose changes with every measurement. Never "verified" |
 
@@ -223,6 +322,6 @@ The 60 Hz delay is solved by full samples (option A), not by a looser limit. Sna
 
 ## Decisions for the review
 
-1. Approve, change or reject the [adapter design](w0-native-adapter-design.md), including its open questions.
-2. Approve or change the fixture runs F1–F13.
-3. Duplicate timestamps: keep the native reset, or decide native question Q12 ("skip") for both sides.
+1. Duplicate timestamps: keep reset, or adopt skip isolated on both sides.
+2. Approve the adapter's live source (`--source viture`) and step 5 of its design, or change them first.
+3. Approve or change the fixture runs F1–F13.

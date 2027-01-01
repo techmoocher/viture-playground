@@ -9,7 +9,13 @@ export const CATEGORIES = ['fast', 'medium', 'slow', 'boundary', 'tilted', 'hold
 export type Category = (typeof CATEGORIES)[number];
 export type Chord = 'C' | 'G' | 'Am' | 'F';
 
-export interface Sample { readonly seq: number; readonly tMs: number; readonly q: Quat }
+export interface Sample {
+  readonly seq: number;
+  readonly tMs: number;
+  readonly q: Quat;
+  /** How much later than its timestamp says the sample was handed over (duplicates only). */
+  readonly lagMs?: number;
+}
 
 /** One labelled selection: the head leaves at tStart, rests on `target` from tHold, and leaves again at tEnd. */
 export interface Selection {

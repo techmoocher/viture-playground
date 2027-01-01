@@ -3,6 +3,7 @@ import { DEFAULT_CONFIG, TICK_MS, withPolicy } from '../core/config.ts';
 import type { EngineEvent, Status, Tracking } from '../core/engine.ts';
 import { quantile } from '../core/stats.ts';
 import type { Command, EngineInput, EvidencePolicy } from '../core/types.ts';
+import { AdapterSource, type SocketLike } from '../live/adapter-source.ts';
 import { environmentProblems } from '../live/environment.ts';
 import { loadSdk } from '../live/load-sdk.ts';
 import type { HidLike, SdkRuntime } from '../live/sdk-types.ts';
@@ -16,7 +17,7 @@ import { HeadScene, type Tone } from './scene.ts';
 import { RecordingPlayer, SyntheticSource, type DemoMode } from './sources.ts';
 
 const DEMOS = { 'synthetic-ids': 'ids', 'synthetic-batched': 'batched', synthetic: 'no-ids' } as const satisfies Record<string, DemoMode>;
-type Kind = keyof typeof DEMOS | 'web-sdk' | 'recording';
+type Kind = keyof typeof DEMOS | 'native-adapter' | 'web-sdk' | 'recording';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const select = (id: string): HTMLSelectElement => $<HTMLSelectElement>(id);
@@ -47,6 +48,15 @@ const sdk = hid && new WebSdkSource({
   onChange: () => controls(),
 });
 
+const adapter = new AdapterSource({
+  now,
+  open: (url) => new WebSocket(url) as SocketLike,
+  push: (i) => run.push(i),
+  verdict: () => run.engine.last?.valid ?? null,
+  note: (s) => { run.note(now(), s); if (!s.startsWith('adapter totals')) say(s); },
+  onChange: () => controls(),
+});
+
 // -------------------------------------------------------------------- runs
 function runInfo(): RunInfo {
   return {
@@ -59,9 +69,11 @@ function runInfo(): RunInfo {
 function newRun(config = withPolicy(select('policy').value as EvidencePolicy)): Diagnostic { return new Diagnostic(config, runInfo()); }
 const kind = (): Kind => select('source').value as Kind;
 const playing = (): boolean => kind() === 'recording';
-const active = (): boolean => (synthetic?.running ?? false) || (player?.running ?? false) || (sdk !== undefined && sdk.state !== 'idle');
+const active = (): boolean => (synthetic?.running ?? false) || (player?.running ?? false) || (sdk !== undefined && sdk.state !== 'idle') || adapter.state !== 'idle';
 
-function say(message: string): void { $('message').textContent = message; }
+/** Writes only what changed. Each write costs a layout of several ms, and samples that arrive meanwhile have to wait. */
+function show(e: Element, value: string): void { if (e.textContent !== value) e.textContent = value; }
+function say(message: string): void { show($('message'), message); }
 function fail(what: string, e: unknown): void {
   run.note(now(), `error: ${what}: ${text(e)}`);
   say(`${what}: ${text(e)}`);
@@ -79,6 +91,7 @@ async function start(): Promise<void> {
   const source = kind();
   if (source === 'recording') return $<HTMLInputElement>('file').click();
   if (source === 'web-sdk') await sdk?.start(Number(select('rate').value)).catch((e: unknown) => fail('Connect failed', e));
+  else if (source === 'native-adapter') adapter.start(Number($<HTMLInputElement>('port').value), $<HTMLInputElement>('token').value.trim());
   else (synthetic ??= new SyntheticSource(buildTrace(), DEMOS[source], (i) => run.push(i))).start(now());
   controls();
 }
@@ -87,6 +100,7 @@ function stopAll(reason: string): void {
   synthetic?.stop(now(), reason);
   player?.stop();
   if (sdk && sdk.state !== 'idle') void sdk.stop(reason);
+  adapter.stop(reason);
   controls();
 }
 
@@ -173,7 +187,7 @@ const CLICKS: Readonly<Record<string, () => void>> = {
 for (const [id, f] of Object.entries(CLICKS)) {
   button(id).addEventListener('click', () => { button(id).blur(); f(); }); // blurred, so that Space is the marker again
 }
-for (const id of ['source', 'policy', 'rate', 'load', 'stationary']) {
+for (const id of ['source', 'policy', 'rate', 'load', 'stationary', 'port', 'token']) {
   $(id).addEventListener('change', () => { if (id !== 'stationary') $(id).blur(); run = newRun(); scene.setLoad(select('load').value as Load); controls(); });
 }
 $<HTMLInputElement>('file').addEventListener('change', (e) => {
@@ -191,7 +205,12 @@ addEventListener('error', (e) => run.note(now(), `error: ${e.message}`));
 addEventListener('unhandledrejection', (e) => run.note(now(), `error: ${text(e.reason)}`));
 // Callbacks stop when the SDK loop or the display stops, and data ages without any callback: a timer has to notice both.
 // It is much shorter than the limits (50 and 100 ms), since output can outlive a limit by one interval.
-setInterval(() => push({ type: 'tick', t: now() }), TICK_MS);
+setInterval(tick, TICK_MS);
+function tick(): void {
+  const t = now();
+  adapter.check(t); // the clock limits hold even if no message arrives
+  push({ type: 'tick', t });
+}
 
 // -------------------------------------------------------------------- view
 const TONES: Readonly<Record<Tracking, Tone>> = { VERIFIED: 'ok', UNVERIFIED: 'warn', STALE: 'bad', NO_VALID_POSE: 'bad', NO_SESSION: 'bad' };
@@ -201,7 +220,7 @@ const LABELS: Readonly<Record<Tracking, string>> = {
 const REASONS: Readonly<Record<string, string>> = {
   disabled: 'output stopped, re-arm to continue', no_session: 'not connected', hidden: 'page hidden', no_valid_pose: 'no valid pose yet',
   last_sample_invalid: 'last pose invalid', evidence_unverified: 'the source gives no proof that a pose is new', quarantine: 'waiting after an interruption',
-  stale: 'the newest measurement is over 100 ms old', no_current_evidence: 'no new measurement', neutral_capture: 'capturing neutral, hold still', no_neutral: 'neutral not captured',
+  clock_unsynchronised: 'the adapter\'s clock is not proven', stale: 'the newest measurement is over 100 ms old', no_current_evidence: 'no new measurement', neutral_capture: 'capturing neutral, hold still', no_neutral: 'neutral not captured',
 };
 const f = (v: number | undefined | null, digits = 1): string => (v == null || !Number.isFinite(v) ? '–' : v.toFixed(digits));
 
@@ -209,15 +228,17 @@ function controls(): void {
   const live = kind() === 'web-sdk';
   $<HTMLFieldSetElement>('setup').disabled = run.started || active();
   select('rate').disabled = !live;
+  for (const label of document.querySelectorAll<HTMLElement>('.adapter')) label.hidden = kind() !== 'native-adapter';
   select('policy').disabled = playing();
   button('load-sdk').hidden = !live;
   button('load-sdk').disabled = sdkLoading || runtime !== null;
-  button('load-sdk').textContent = runtime ? `SDK ${runtime.version} loaded` : sdkLoading ? 'Loading SDK…' : 'Load SDK';
-  button('start').textContent = live ? 'Connect' : playing() ? 'Open recording' : 'Start';
+  show(button('load-sdk'), runtime ? `SDK ${runtime.version} loaded` : sdkLoading ? 'Loading SDK…' : 'Load SDK');
+  show(button('start'), live || kind() === 'native-adapter' ? 'Connect' : playing() ? 'Open recording' : 'Start');
   button('start').disabled = active() || (live && (problems.length > 0 || !runtime));
   button('stop').disabled = !active();
   button('export').disabled = !run.started || playing();
   $('faults').hidden = live || playing();
+  button('freeze').hidden = kind() === 'native-adapter';
   button('freeze').disabled = !synthetic?.running;
   for (const id of ['neutral', 'reset', 'marker', 'panic', 'rearm']) button(id).disabled = playing();
   if (live && problems.length) say(problems.join(' '));
@@ -237,7 +258,7 @@ function readout(s: Status, t: number): void {
   const reports = run.reports.slice(-4000).filter((r) => r.tArrival > t - 1000);
   const neutral = s.neutral && { verified: 'verified', 'pose-change': 'pose kept changing, not verified', unverified: 'UNVERIFIED: the pose did not change' }[s.neutral.evidence];
   const rows: [string, string][] = [
-    ['Connection', sdk && kind() === 'web-sdk' ? sdk.state : active() ? 'playing' : 'idle'],
+    ['Connection', kind() === 'native-adapter' ? adapter.state : sdk && kind() === 'web-sdk' ? sdk.state : active() ? 'playing' : 'idle'],
     ['Source', source?.label ?? '–'],
     ['Pose rate', source ? `${source.selectedHz ?? '–'} Hz selected, ${source.requestedHz ?? '–'} Hz requested` : '–'],
     ['Quaternion wxyz', s.quat?.map((v) => f(v, 4)).join('  ') ?? '–'],
@@ -249,15 +270,27 @@ function readout(s: Status, t: number): void {
     ['Data age', produced ? `${f(t - produced.input.production!.tMs, 0)} ms` : 'unknown'],
     ['Pose last changed', changed ? `${f(t - changed.input.t, 0)} ms ago` : '–'],
     ['HID reports', reports.length ? `${reports.length}/s (transport only)` : 'none'],
+    ...(kind() === 'native-adapter' ? adapterRows(t) : []),
     ['Interruptions', String(s.counters.interruptions)],
     ['Discarded', `${s.counters.staleSessionCallbacks} late, ${s.counters.duplicateCallbacks + s.counters.duplicateSamples} duplicate, ${s.counters.oldInputs} old, ${s.counters.invalid} invalid`],
   ];
-  $('readout').replaceChildren(...rows.flatMap(([k, v]) => {
-    const [dt, dd] = [document.createElement('dt'), document.createElement('dd')];
-    dt.textContent = k;
-    dd.textContent = v;
-    return [dt, dd];
-  }));
+  const list = $('readout');
+  while (list.childElementCount > 2 * rows.length) list.lastElementChild!.remove();
+  while (list.childElementCount < 2 * rows.length) list.append(document.createElement('dt'), document.createElement('dd'));
+  rows.flat().forEach((v, i) => show(list.children[i]!, v));
+}
+
+function adapterRows(t: number): [string, string][] {
+  const d = adapter.diagnostics;
+  const delays = d.delays.slice(-2000);
+  return [
+    ['Clock uncertainty', `${f(adapter.uncertaintyMs(t), 2)} ms now, ${f(d.maxUncertaintyMs, 2)} ms highest, lost ${d.clockLosses} times`],
+    ['Adapter samples', `${d.samples} received, ${d.unused} not used, ${d.dropped} dropped by the adapter`],
+    ...(delays.length ? [
+      ['Transport delay', `${f(quantile(delays, 0.5))} ms median, ${f(quantile(delays, 0.99))} ms p99 (at most)`],
+      ['Native verdicts', `${d.nativeInvalid} invalid, ${d.disagreements} unlike the page's`],
+    ] as [string, string][] : []),
+  ];
 }
 
 function describe(e: EngineEvent): string {
@@ -276,17 +309,19 @@ function log(): void {
 
 function badge(s: Status): void {
   const tone = TONES[s.tracking];
-  $('tracking').textContent = LABELS[s.tracking];
-  $('tracking').dataset['tone'] = tone;
-  $('control').textContent = s.control === 'blocked' ? `Control blocked: ${s.reasons.map((r) => REASONS[r] ?? r).join('; ')}`
-    : s.control === 'experimental' ? 'Control EXPERIMENTAL: a changing pose is taken as fresh' : 'Control on';
-  $('output').textContent = s.active ? `${s.active} held` : s.candidate ? `${s.candidate} …` : '';
+  show($('tracking'), LABELS[s.tracking]);
+  if ($('tracking').dataset['tone'] !== tone) $('tracking').dataset['tone'] = tone;
+  show($('control'), s.control === 'blocked' ? `Control blocked: ${s.reasons.map((r) => REASONS[r] ?? r).join('; ')}`
+    : s.control === 'experimental' ? 'Control EXPERIMENTAL: a changing pose is taken as fresh' : 'Control on');
+  show($('output'), s.active ? `${s.active} held` : s.candidate ? `${s.candidate} …` : '');
 }
 
+const READOUT_MS = 250; // readable, and rare: its layout takes several ms, in which no sample can be handled
 let lastReadout = 0;
 function frame(tFrame: number): void {
   requestAnimationFrame(frame);
   const tStart = now();
+  tick(); // after a blocked page a frame may run before the timer: never draw outdated output
   synthetic?.frame(tFrame, tStart);
   if (player?.running) {
     player.frame(tStart);
@@ -300,7 +335,7 @@ function frame(tFrame: number): void {
   const s = run.engine.status(t);
   scene.render(s.quatRel ?? s.quat, TONES[s.tracking], tStart);
   badge(s);
-  if (tStart - lastReadout > 100) {
+  if (tStart - lastReadout > READOUT_MS) {
     lastReadout = tStart;
     readout(s, t);
     log();

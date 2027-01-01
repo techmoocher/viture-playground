@@ -24,6 +24,7 @@
               <option value="synthetic-ids">Demo motion, with production ids</option>
               <option value="synthetic-batched">Demo motion, every sample in batches</option>
               <option value="synthetic">Demo motion, no ids (like the Web SDK)</option>
+              <option value="native-adapter">Native adapter on this computer</option>
               <option value="web-sdk">VITURE Pro, Web SDK</option>
               <option value="recording">Exported recording</option>
             </select>
@@ -31,6 +32,8 @@
           <label>Pose rate
             <select id="rate"><option>240</option><option>120</option><option>90</option><option>60</option></select>
           </label>
+          <label class="adapter">Adapter port <input id="port" type="number" min="1" max="65535" value="8765" /></label>
+          <label class="adapter">Adapter token <input id="token" type="text" autocomplete="off" spellcheck="false" /></label>
           <label>Control evidence
             <select id="policy">
               <option value="verified-only">Verified only</option>

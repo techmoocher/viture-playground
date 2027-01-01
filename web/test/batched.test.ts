@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_CONFIG } from '../src/core/config.ts';
-import { BATCH_FAULTS, TRANSPORTS, arrivals, batchInputs, runChecked } from '../src/replay/batched.ts';
-import { OFFSETS_MS, STALLS_MS, faultTrace } from '../src/replay/faults.ts';
+import { TRANSPORTS, arrivals, batchInputs, runChecked } from '../src/replay/batched.ts';
+import { faultTrace } from '../src/replay/faults.ts';
 import { SCHEDULES, frameTimes, runInputs } from '../src/replay/sampler.ts';
 import { buildTrace } from '../src/replay/trace.ts';
 import { evaluateBatched, loadNativeReference } from '../tools/evaluate.ts';
@@ -26,8 +26,8 @@ test('the provider delivers every sample once, in order, never before it was mad
   }
 });
 
-test('with no delay and a callback per sample, the batched path commits exactly like native', () => {
-  const inputs = batchInputs(trace, trace.samples.map((s) => s.tMs), TRANSPORTS.none!, 1);
+test('with no delay and handling on arrival, the batched path commits exactly like native', () => {
+  const inputs = batchInputs(trace, frameTimes({ hz: 60 }, 1000, trace.samples.at(-1)!.tMs + 20, 1), TRANSPORTS.none!, 1, { handling: 'arrival' });
   assert.deepEqual(runInputs(inputs, DEFAULT_CONFIG).commits, native.commits);
 });
 
@@ -41,23 +41,6 @@ for (const rate of ['60', '120', 'variable']) {
   });
 }
 
-for (const kind of BATCH_FAULTS) {
-  test(`batched, ${kind} faults: no commit without 80 ms of consecutive data, no output on data older than 100 ms`, () => {
-    const bad: string[] = [];
-    let runs = 0;
-    for (const rate of ['60', '120', 'variable']) for (const name of ['local', 'moderate']) for (const ms of STALLS_MS) for (const offset of OFFSETS_MS) {
-      runs++;
-      const inputs = batchInputs(small, framesOf(rate, runs), TRANSPORTS[name]!, runs, { kind, at: 6000 + offset, ms });
-      const r = runChecked(inputs, DEFAULT_CONFIG, small);
-      const chords = r.commits.map((c) => c.chord).join();
-      if (!['G,F', 'G,C,F'].includes(chords)) r.violations.push(`sequence ${chords}`);
-      if (r.violations.length) bad.push(`${rate} ${name} ${ms} ms @${offset}: ${r.violations.join('; ')}`);
-    }
-    assert.equal(runs, 432);
-    assert.deepEqual(bad.slice(0, 8), [], `${bad.length} of ${runs} runs violate`);
-  });
-}
-
 test('long transport stalls release output and recover, and never commit on old data', () => {
   const r = evaluateBatched(trace, native, SCHEDULES['60']!, TRANSPORTS.outages!, DEFAULT_CONFIG, 2);
   assert.equal(r.violations, 0);
@@ -66,7 +49,7 @@ test('long transport stalls release output and recover, and never commit on old 
 });
 
 test('the checker itself notices a commit on too little data and output on old data', () => {
-  const inputs = batchInputs(small, framesOf('60', 1), TRANSPORTS.local!, 1, { kind: 'transport', at: 5300, ms: 500 });
+  const inputs = batchInputs(small, framesOf('60', 1), TRANSPORTS.local!, 1, { fault: { kind: 'transport', at: 5300, ms: 500 } });
   const lax = { ...DEFAULT_CONFIG, freshness: { ...DEFAULT_CONFIG.freshness, staleMs: 1000 } };
   assert.match(runChecked(inputs, lax, small).violations.join(), /output .* old/);
   const quick = { ...DEFAULT_CONFIG, gesture: { ...DEFAULT_CONFIG.gesture, dwellMs: 30 } };

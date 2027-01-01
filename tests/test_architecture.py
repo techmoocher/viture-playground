@@ -38,6 +38,26 @@ def test_only_acquisition_uses_ctypes():
     assert users <= {"acquisition"}
 
 
+GESTURE_WORDS = ("instrument", "gesture", "music", "chord")
+
+
+def test_bridge_is_independent_of_gestures_and_used_only_by_the_cli():
+    for p in sorted((SRC / "bridge").glob("*.py")):
+        mods = imports_of(p)
+        bad = {m for m in mods if any(w in part for part in m.split(".")[1:] for w in GESTURE_WORDS)}
+        assert not bad, f"{p.name} imports {bad}"
+        assert not any(m.startswith(("headmusic.viewer", "headmusic.cli", "headmusic.pipeline")) for m in mods), p.name
+    users = {p.relative_to(SRC).parts[0] for p in SRC.rglob("*.py")
+             if any(m.startswith("headmusic.bridge") for m in imports_of(p))}
+    assert users <= {"bridge", "cli.py"}
+
+
+def test_bridge_opens_no_glasses():
+    for p in (SRC / "bridge").glob("*.py"):
+        assert not {m for m in imports_of(p) if m.startswith(("headmusic.acquisition.viture", "headmusic.acquisition.capture",
+                                                              "headmusic.acquisition.usb"))}, p.name
+
+
 def test_core_imports_without_sdk_present():
     import importlib
     for mod in ("headmusic.orientation.processor", "headmusic.tracking.gate", "headmusic.recording.writer",

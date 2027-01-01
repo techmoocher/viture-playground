@@ -19,6 +19,11 @@ export interface GestureConfig {
 export interface W0Config {
   readonly gesture: GestureConfig;
   readonly policy: EvidencePolicy;
+  /**
+   * A new sample with the previous sample's device timestamp (G0: about one per 10 s at 240 Hz).
+   * reset: invalid, as the native default. skip-isolated: EXPERIMENTAL, ignored if it is alone and otherwise sound.
+   */
+  readonly duplicateTimestamp: 'reset' | 'skip-isolated';
   readonly neutral: { readonly windowMs: number; readonly tauStabDeg: number };
   readonly flags: { readonly epsZero: number; readonly tauNorm: number; readonly tauJumpDeg: number };
   readonly freshness: {
@@ -35,13 +40,15 @@ export interface W0Config {
     readonly gapSlackMs: number;
     /** Production times this far ahead of the callback clock mean the clocks are not on one timeline. */
     readonly futureToleranceMs: number;
+    /** "skip-isolated" only: device time that must pass after a skipped duplicate before another one is isolated. */
+    readonly duplicateIsolationMs: number;
   };
 }
 
-/** PROVISIONAL ENGINEERING DEFAULTS, as in the native defaults.toml. None is a validated limit. */
 /** How often the page pushes a tick. Output can outlive a freshness limit by this much, or longer if the page is blocked. */
 export const TICK_MS = 10;
 
+/** PROVISIONAL ENGINEERING DEFAULTS, as in the native defaults.toml. None is a validated limit. */
 export const DEFAULT_CONFIG: W0Config = {
   gesture: {
     regions: [
@@ -57,9 +64,11 @@ export const DEFAULT_CONFIG: W0Config = {
     maxElevationDeg: 89,
   },
   policy: 'verified-only',
+  duplicateTimestamp: 'reset',
   neutral: { windowMs: 3000, tauStabDeg: 2 },
   flags: { epsZero: 1e-6, tauNorm: 1e-3, tauJumpDeg: 20 },
-  freshness: { maxEvidenceGapMs: 50, staleMs: 100, quarantineMs: 250, sampleSlackMs: 6, gapFactor: 1.5, gapSlackMs: 1, futureToleranceMs: 5 },
+  freshness: { maxEvidenceGapMs: 50, staleMs: 100, quarantineMs: 250, sampleSlackMs: 6, gapFactor: 1.5, gapSlackMs: 1, futureToleranceMs: 5,
+    duplicateIsolationMs: 100 },
 };
 
 export const withPolicy = (policy: EvidencePolicy): W0Config => ({ ...DEFAULT_CONFIG, policy });

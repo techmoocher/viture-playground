@@ -63,6 +63,7 @@ function sessionJson(d: Diagnostic): object {
       poses_t_frame: 't_frame_ms is the requestAnimationFrame timestamp that the callback ran in',
       production: ids ? 'production_ms comes from the source, on the page timeline; device_ms is the device clock, if the source maps it' : 'absent',
       reports: 't_event_ms is Event.timeStamp, t_arrival_ms is performance.now() in the listener. Transport activity only: no pairing with poses',
+      ...(starts.some((s) => s.source.kind === 'native-adapter') ? { adapter: 'production_ms is the adapter\'s estimate (device time + least delay seen) at the early end of the proven clock range: the data may be up to 5 ms younger. A delay that all samples share cannot be seen' } : {}),
       events: 't is the time of the input that caused the event',
     },
     counts: { poses: d.poses.length, frames: d.frames.length, reports: d.reports.length, events: d.events.length },
