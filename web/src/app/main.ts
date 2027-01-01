@@ -26,6 +26,7 @@ const now = (): number => performance.now();
 const text = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 const stage = document.querySelector('main')!;
+const panel = document.querySelector('aside')!;
 const scene = new HeadScene($<HTMLCanvasElement>('scene'));
 const hid = (navigator as { hid?: HidLike }).hid;
 const problems = environmentProblems({ isSecureContext, crossOriginIsolated, hasHid: hid !== undefined });
@@ -159,9 +160,16 @@ document.addEventListener('fullscreenchange', () => {
   leavingFullscreen = false;
 });
 
+/** Hidden, the panel is not drawn and not updated. The 3D view keeps its size, so that both states differ in the panel only. */
+function togglePanel(): void {
+  panel.hidden = !panel.hidden;
+  button('show-panel').hidden = !panel.hidden;
+  controls();
+}
+
 const KEYS: Readonly<Record<string, () => void>> = {
   KeyN: () => command('capture_neutral'), KeyR: () => command('reset_calibration'), Space: () => command('marker'),
-  Escape: () => command('panic'), KeyF: toggleFullscreen,
+  Escape: () => command('panic'), KeyF: toggleFullscreen, KeyD: togglePanel,
 };
 document.addEventListener('keydown', (e) => {
   const f = KEYS[e.code];
@@ -175,7 +183,7 @@ document.addEventListener('keydown', (e) => {
 const CLICKS: Readonly<Record<string, () => void>> = {
   start: () => void start(), stop: () => stopAll('operator'), export: saveRun, 'new-run': clearRun,
   neutral: KEYS['KeyN']!, reset: KEYS['KeyR']!, marker: KEYS['Space']!, panic: KEYS['Escape']!, rearm: () => command('rearm'),
-  fullscreen: toggleFullscreen,
+  fullscreen: toggleFullscreen, 'hide-panel': togglePanel, 'show-panel': togglePanel,
   freeze: () => synthetic?.freeze(500),
   block: () => { const until = now() + 500; while (now() < until); },
   'load-sdk': () => {
@@ -200,7 +208,7 @@ $<HTMLInputElement>('file').addEventListener('change', (e) => {
 // -------------------------------------------------------------------- page life cycle
 document.addEventListener('visibilitychange', () => push({ type: 'visibility', t: now(), hidden: document.hidden }));
 addEventListener('pagehide', () => stopAll('pagehide'));
-addEventListener('beforeunload', (e) => { if (kind() === 'web-sdk' && run.started && !exported) e.preventDefault(); });
+addEventListener('beforeunload', (e) => { if ((kind() === 'web-sdk' || kind() === 'native-adapter') && run.started && !exported) e.preventDefault(); });
 addEventListener('error', (e) => run.note(now(), `error: ${e.message}`));
 addEventListener('unhandledrejection', (e) => run.note(now(), `error: ${text(e.reason)}`));
 // Callbacks stop when the SDK loop or the display stops, and data ages without any callback: a timer has to notice both.
@@ -297,7 +305,7 @@ function describe(e: EngineEvent): string {
   return [f(e.t / 1000, 3).padStart(9), e.type, e.chord, e.reason].filter(Boolean).join('  ');
 }
 function log(): void {
-  const lines = [...run.events.slice(shown.events).map((r) => describe(r.event)), ...run.notes.slice(shown.notes).map((r) => `${f(r.t / 1000, 3).padStart(9)}  ${r.text}`)];
+  const lines = [...run.events.slice(Math.max(shown.events, run.events.length - 200)).map((r) => describe(r.event)), ...run.notes.slice(shown.notes).map((r) => `${f(r.t / 1000, 3).padStart(9)}  ${r.text}`)];
   shown = { events: run.events.length, notes: run.notes.length };
   for (const line of lines) {
     const li = document.createElement('li');
@@ -327,7 +335,7 @@ function frame(tFrame: number): void {
     player.frame(tStart);
     if (!player.running) {
       const r = player.result(run.events.map((e) => e.event));
-      say(r.identical ? `Replay finished: all ${run.events.length} events reproduced exactly.` : `Replay differs. ${r.firstDifference}`);
+      say(r.identical ? `Replay finished: all ${run.events.length} events reproduced${r.rounded ? `, ${r.rounded} with other rounding of a number (recorded in another browser version)` : ' exactly'}.` : `Replay differs. ${r.firstDifference}`);
       controls();
     }
   }
@@ -335,7 +343,7 @@ function frame(tFrame: number): void {
   const s = run.engine.status(t);
   scene.render(s.quatRel ?? s.quat, TONES[s.tracking], tStart);
   badge(s);
-  if (tStart - lastReadout > READOUT_MS) {
+  if (!panel.hidden && tStart - lastReadout > READOUT_MS) {
     lastReadout = tStart;
     readout(s, t);
     log();

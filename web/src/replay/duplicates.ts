@@ -37,6 +37,26 @@ export function withDuplicates(trace: Trace, scenario: DuplicateScenario, seed: 
     if (k + Math.max(...scenario.pattern) + 1 >= trace.samples.length) break;
     for (const offset of scenario.pattern) extra.set(k + offset, (extra.get(k + offset) ?? 0) + 1);
   }
+  return insert(trace, extra);
+}
+
+/**
+ * Every spacing that matters, in a fixed order: one isolated duplicate inside the neutral capture, then, every 1.7 s, patterns on
+ * both sides of the 100 ms isolation (20 samples are about 99 ms, 21 about 104 ms).
+ */
+export function withDuplicateStress(trace: Trace): Trace {
+  const extra = new Map<number, number>();
+  const at = (t: number): number => trace.samples.findIndex((s) => s.tMs >= t);
+  extra.set(at(trace.captureAtMs + 1500), 1);
+  const patterns = [[0], [0, 0], [0, 10], [0, 20], [0, 21], [0, 12, 24], [0, 30, 60]];
+  for (let n = 0, t = 5000; t < trace.samples.at(-1)!.tMs - 1000; n++, t += 1700) {
+    for (const offset of patterns[n % patterns.length]!) extra.set(at(t) + offset, (extra.get(at(t) + offset) ?? 0) + 1);
+  }
+  return insert(trace, extra);
+}
+
+/** extra: index of a sample -> how many duplicates follow it. */
+function insert(trace: Trace, extra: ReadonlyMap<number, number>): Trace {
   const samples: Sample[] = [];
   trace.samples.forEach((s, i) => {
     samples.push({ ...s, seq: samples.length });

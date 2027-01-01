@@ -9,9 +9,13 @@ import { batchInputs, runChecked, TRANSPORTS } from '../src/replay/batched.ts';
 import { calibrationFailures, DUPLICATE_SCENARIOS, G0_DUPLICATES_PER_S, withDuplicates } from '../src/replay/duplicates.ts';
 import { frameTimes } from '../src/replay/sampler.ts';
 import { buildTrace } from '../src/replay/trace.ts';
-import { DUPLICATE_TRACE, evaluateDuplicates, loadNativeReference, traceHash } from '../tools/evaluate.ts';
+import { DUPLICATE_TRACE, STRESS_TRACE, evaluateDuplicates, loadNativeReference, traceHash } from '../tools/evaluate.ts';
 import { source, YAW } from './helpers.ts';
 
+const ref = JSON.parse(readFileSync(new URL('./fixtures/native-duplicates.json', import.meta.url), 'utf8')) as {
+  traceSha256: string; reset: [number, string][]; skip: [number, string][];
+  stressSha256: string; stressNeutralAppliesFromSeq: number; stressInvalid: number; stressSkipped: number[]; stressCommits: [number, string][];
+};
 const SKIP: W0Config = { ...DEFAULT_CONFIG, duplicateTimestamp: 'skip-isolated' };
 const trace = buildTrace();
 
@@ -107,7 +111,6 @@ test('the generator reproduces what G0 saw: rate, same timestamp, own number, di
 });
 
 test('both policies decide exactly like the native code with its matching setting', () => {
-  const ref = JSON.parse(readFileSync(new URL('./fixtures/native-duplicates.json', import.meta.url), 'utf8')) as { traceSha256: string; reset: [number, string][]; skip: [number, string][] };
   assert.equal(traceHash(DUPLICATE_TRACE), ref.traceSha256);
   const frames = frameTimes({ hz: 60 }, 1000, trace.samples.at(-1)!.tMs + 20, 1);
   for (const [cfg, native] of [[DEFAULT_CONFIG, ref.reset], [SKIP, ref.skip]] as const) {
@@ -115,6 +118,52 @@ test('both policies decide exactly like the native code with its matching settin
     assert.deepEqual(run.commits.map((c) => [c.dataMs, c.chord]), native);
   }
   assert.notDeepEqual(ref.reset, ref.skip);
+});
+
+interface Step { n?: number; ms?: number; yaw?: number; q?: (number | null)[]; lost?: number }
+interface Case { name: string; steps: Step[]; skipped: number[]; invalid: number[]; accepted: boolean }
+const CASES = (JSON.parse(readFileSync(new URL('../../tests/data/isolated_duplicates.json', import.meta.url), 'utf8')) as { cases: Case[] }).cases;
+
+for (const c of CASES) {
+  test(`as the native filter: ${c.name}`, () => {
+    const events: EngineEvent[] = [];
+    const engine = new Engine({ ...SKIP, neutral: { ...SKIP.neutral, windowMs: 100 } }, (e) => events.push(e));
+    engine.push({ type: 'session_start', t: 0, session: 1, source: { ...source(true), delivery: 'batched' } });
+    engine.push({ type: 'command', t: 0, command: 'capture_neutral' });
+    let [seq, ms] = [0, 0];
+    const invalid: number[] = [];
+    for (const s of c.steps) {
+      for (let i = 0; i < (s.n ?? 1); i++) {
+        ms += s.ms ?? 5;
+        seq += s.lost ?? 0;
+        const q = (s.q?.map((v) => v ?? Number.NaN) ?? fromZyx(s.yaw ?? 0, 0, 0)) as unknown as Quat;
+        engine.push({ type: 'pose', t: ms + 1, tFrame: null, session: 1, q, sdkEuler: null, production: { seq, tMs: ms } });
+        if (!engine.last!.valid) invalid.push(seq);
+        seq++;
+      }
+    }
+    const skipped = events.filter((e) => e.type === 'duplicate_skipped').map((e) => e.data!['seq'] as number);
+    assert.deepEqual(skipped, c.skipped);
+    assert.deepEqual(invalid.filter((n) => !skipped.includes(n)), c.invalid);
+    assert.equal(events.find((e) => e.type === 'neutral_capture')?.reason === 'accepted', c.accepted);
+  });
+}
+
+test('skip isolated: on every spacing around 100 ms, both sides skip the same samples, calibrate alike and commit alike', () => {
+  assert.equal(traceHash(STRESS_TRACE), ref.stressSha256);
+  const frames = frameTimes({ hz: 60 }, 1000, trace.samples.at(-1)!.tMs + 20, 1);
+  const inputs = batchInputs(STRESS_TRACE, frames, TRANSPORTS.none!, 1, { handling: 'arrival' });
+  const run = runChecked(inputs, SKIP, STRESS_TRACE);
+  assert.deepEqual(run.events.filter((e) => e.type === 'duplicate_skipped').map((e) => e.data!['seq']), ref.stressSkipped);
+  assert.ok(ref.stressSkipped[0]! < ref.stressNeutralAppliesFromSeq, 'the first one lies inside the calibration');
+  const capture = run.events.find((e) => e.type === 'neutral_capture')!;
+  assert.equal(capture.reason, 'accepted');
+  const closing = STRESS_TRACE.samples.find((s) => s.tMs === capture.t)!;
+  assert.equal(closing.seq, ref.stressNeutralAppliesFromSeq);
+  assert.deepEqual(run.commits.map((c) => [c.dataMs, c.chord]), ref.stressCommits);
+  const duplicates = STRESS_TRACE.samples.length - trace.samples.length;
+  assert.equal(ref.stressSkipped.length + ref.stressInvalid, duplicates);
+  assert.ok(ref.stressInvalid > 100 && ref.stressSkipped.length > 200);
 });
 
 test('measured: reset releases held chords and fails calibrations at the G0 rate; skipping isolated ones does not', () => {
@@ -127,4 +176,39 @@ test('measured: reset releases held chords and fails calibrations at the G0 rate
   assert.ok(skip!.releasesPerMin < 0.3);
   assert.ok(skip!.agreement > reset!.agreement);
   assert.equal(reset!.violations + skip!.violations, 0);
+});
+
+test('the transport delay never changes a commit: late or bunched samples after a duplicate count from the next one on', () => {
+  const clean = buildTrace(1, 8);
+  for (const seed of [1, 2, 3]) {
+    const many = withDuplicates(clean, DUPLICATE_SCENARIOS['G0 rate x 10']!, seed, 5000);
+    const frames = frameTimes({ hz: 60 }, 1000, many.samples.at(-1)!.tMs + 200, 1);
+    const commits = (transport: string, handling: 'arrival' | 'frame'): unknown =>
+      runChecked(batchInputs(many, frames, TRANSPORTS[transport]!, 1, { handling }), DEFAULT_CONFIG, many).commits.map((c) => [c.dataMs, c.chord]);
+    const direct = commits('none', 'arrival'); // as native: the parity test above
+    for (const transport of ['none', 'local', 'moderate', 'hiccups']) {
+      for (const handling of ['arrival', 'frame'] as const) assert.deepEqual(commits(transport, handling), direct, `seed ${seed}, ${transport}, ${handling}`);
+    }
+  }
+});
+
+test('an invalid sample outdates only what was measured up to it, not what was measured before it arrived', () => {
+  for (const [name, bad] of Object.entries({
+    duplicate: { q: null, seq: 200, tMs: 995 }, 'not finite': { q: [Number.NaN, 0, 0, 0], seq: 200, tMs: 1000 },
+    'from the future': { q: null, seq: 200, tMs: 2000 }, // its own time cannot be trusted: everything up to its arrival is outdated
+  })) {
+    const events: EngineEvent[] = [];
+    const engine = new Engine({ ...DEFAULT_CONFIG, neutral: { ...DEFAULT_CONFIG.neutral, windowMs: 100 } }, (e) => events.push(e));
+    const pose = (t: number, seq: number, tMs: number, q: unknown = fromZyx(0, 0, 0)): boolean =>
+      engine.push({ type: 'pose', t, tFrame: null, session: 1, q: q as Quat, sdkEuler: null, production: { seq, tMs } });
+    engine.push({ type: 'session_start', t: 0, session: 1, source: { ...source(true), delivery: 'batched' } });
+    engine.push({ type: 'command', t: 0, command: 'capture_neutral' });
+    for (let k = 0; k < 200; k++) pose(5 * k + 1, k, 5 * k);
+    const late = 1030; // everything below arrives in one message, 15 to 30 ms after it was measured
+    pose(late, bad.seq, bad.tMs, bad.q ?? undefined);
+    assert.equal(engine.last!.valid, false, name);
+    const before = events.length;
+    pose(late, 201, 1005);
+    assert.deepEqual(events.slice(before).map((e) => e.reason), name === 'from the future' ? [] : ['tracking_usable', 'rest', null], name);
+  }
 });

@@ -10,6 +10,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 420px; height: 100vh
 #tracking { font-size: 30px; letter-spacing: 0.02em; }
 #control { color: var(--dim); max-width: 60ch; }
 #output { position: absolute; bottom: 20px; left: 24px; margin: 0; font-size: 22px; }
+#show-panel { position: absolute; bottom: 20px; right: 24px; }
 [data-tone='ok'] { color: var(--ok); }
 [data-tone='warn'] { color: var(--warn); }
 [data-tone='bad'] { color: var(--bad); }

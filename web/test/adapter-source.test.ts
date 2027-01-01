@@ -36,7 +36,7 @@ test('a session starts with the stream only once the clocks are known to 5 ms', 
   w.run_(200);
   const start = w.inputs[0]!;
   assert.ok(start.type === 'session_start');
-  assert.deepEqual(start.source, { kind: 'native-adapter', label: 'Native adapter, synthetic', productionIds: true, delivery: 'batched', sampleIntervalMs: 5, requestedHz: 240, selectedHz: 240 });
+  assert.deepEqual(start.source, { kind: 'native-adapter', label: 'Native adapter, synthetic', physical: false, productionIds: true, delivery: 'batched', sampleIntervalMs: 5, requestedHz: 240, selectedHz: 240 });
 });
 
 test('samples are handed over on arrival, exactly once, in order, with device time and number intact', () => {
@@ -125,6 +125,15 @@ test('answers that became slow do not keep the synchronisation alive', () => {
   w.run_(CLOCK.expiryMs + 200);
   assert.deepEqual(clocks(w), ['expired']);
   assert.equal(w.active, null);
+});
+
+test('an answer that is precise only without the timer resolution counts as none: the next ping follows after 100 ms', () => {
+  const w = new World();
+  w.up = w.down = 2.45; // delivered in steps of 0.5 ms: 5 ms, so 5.2 ms with the resolution
+  w.connect().run_(1000);
+  assert.equal(w.inputs.length, 0);
+  const pings = w.sent.filter((m) => m['type'] === 'ping').length;
+  assert.ok(pings >= 8 && pings <= 11, String(pings));
 });
 
 test('sleep with both clocks running: blocked until a new answer confirms the clocks, then the same session', () => {
@@ -266,6 +275,40 @@ test('diagnostics are compared with the page\'s own verdict, and control never d
   const d = w.source.diagnostics;
   assert.ok(n > 5 && d.nativeInvalid >= n - 1 && d.nativeInvalid <= n && d.disagreements === d.nativeInvalid);
   assert.ok(d.delays.length > 700 && Math.max(...d.delays) < 1.5 && Math.min(...d.delays) > 0);
+});
+
+test('with diagnostics, each pose keeps its native arrival time exactly, through export and import, and control is the same', () => {
+  const plain = new World().holding();
+  const w = new World();
+  const sent = new Map<number, { rx: string; produced: string }>();
+  w.decorate = (m) => {
+    const [seq, , produced] = (m['rows'] as [number, string, string][])[0]!;
+    const rx = String(BigInt(produced) + 300_001n); // beyond the exact range of a JavaScript number, and not a whole microsecond
+    assert.ok(BigInt(rx) > BigInt(Number.MAX_SAFE_INTEGER));
+    sent.set(seq, { rx, produced });
+    return { ...m, rx: [rx], flags: {} };
+  };
+  w.holding();
+  const files = exportFiles(w.run);
+  const poses = importFiles(files).inputs.filter((i) => i.type === 'pose');
+  assert.ok(poses.length > 700);
+  for (const p of poses) {
+    const s = sent.get(p.production!.seq)!;
+    assert.deepEqual([p.native!.arrivalNs, p.native!.producedNs], [BigInt(s.rx), BigInt(s.produced)]);
+  }
+  // The arrival on the page clock follows from the two host times.
+  const [header, first] = files['poses.csv']!.split('\n').map((l) => l.split(','));
+  const col = (name: string): string => first![header!.indexOf(name)]!;
+  assert.equal(col('native_arrival_ns'), sent.get(Number(col('production_seq')))!.rx);
+  assert.match(JSON.parse(files['session.json']!).clocks.native, /host clock/);
+  assert.deepEqual(w.run.events, plain.run.events);
+  assert.equal(replay(importFiles(files)).identical, true);
+});
+
+test('without diagnostics the export says why the native arrival times are missing', () => {
+  const files = exportFiles(new World().holding().run);
+  assert.match(JSON.parse(files['session.json']!).missing.native_arrival, /--diagnostics/);
+  assert.ok(importFiles(files).inputs.every((i) => i.type !== 'pose' || i.native === undefined));
 });
 
 test('a run with a lost and recovered clock replays exactly from its export', () => {

@@ -1,7 +1,7 @@
 """Sources that need no glasses, played in real time: a recorded session, or synthetic motion.
 
 Both imitate the live source: items arrive in bursts, because the acquisition thread empties the ring buffer every few ms, and
-host times are on this process's clock. Live glasses are deliberately not offered here yet: that needs its own approval.
+host times are on this process's clock. The live source is the G0 one, headmusic.acquisition.viture_source; the CLI connects it.
 """
 from __future__ import annotations
 

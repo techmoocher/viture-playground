@@ -30,7 +30,7 @@ const play = async (file: string, fault?: Fault): Promise<Result> => {
   const client = fileURLToPath(new URL('../tools/bridge-client.ts', import.meta.url));
   const { stdout } = await promisify(execFile)(process.execPath, [client, JSON.stringify({ trace: file, fault, at: HOLDING })], { timeout: 40_000 });
   const r = JSON.parse(stdout) as Result;
-  assert.ok(r.mappingErrorMs.min >= -0.01 && r.mappingErrorMs.max <= 5.5, `mapping error ${JSON.stringify(r.mappingErrorMs)}`);
+  assert.ok(r.mappingErrorMs.min >= -0.01 && r.mappingErrorMs.max <= 5.01 && r.maxUncertaintyMs <= 5, `mapping error ${JSON.stringify(r.mappingErrorMs)}`);
   assert.ok(r.replayIdentical);
   return r;
 };
@@ -87,5 +87,6 @@ test('real adapter', { skip, concurrency: true }, async (t) => {
       assert.match(chords(r), /^G,(C,)?F$/);
     },
   };
-  await Promise.all(Object.entries(cases).map(([name, f]) => t.test(name, f)));
+  await Promise.all(Object.entries(cases).map(([name, f]) =>
+    t.test(name, { skip: process.platform === 'win32' && name.includes('hangs') && 'Windows cannot freeze a process with a signal' }, f)));
 });

@@ -244,7 +244,7 @@ export class Engine {
     const valid = flags.every((f) => f === 'norm_deviation');
     const p = i.production;
     if (this.skippable(q, flags, kind, p)) {
-      // Neither advances nor resets anything, like the native option "skip", and is left out of a calibration.
+      // Neither advances nor resets anything and is left out of a calibration: the native rule in orientation/duplicates.py.
       this.tracker.skip(p!);
       this.lastSkip = deviceTime(p!);
       if (this.lastEvidence !== null) this.lastSeq = p!.seq;
@@ -255,7 +255,8 @@ export class Engine {
       if (this.lastValid !== false) this.emit('pose_rejected', flags.join('|'));
       this.lastValid = false;
       // Also before the first valid pose: a calibration window must not outlive an invalid sample (native rule).
-      if (this.lastValidQ || this.capture) this.interrupt('last_sample_invalid', t);
+      // As native, it outdates what was measured up to it. Later samples may have been measured before it arrived here.
+      if (this.lastValidQ || this.capture) this.interrupt('last_sample_invalid', p && p.tMs <= t ? p.tMs : t);
     } else {
       this.lastValid = true;
       this.lastValidQ = q;

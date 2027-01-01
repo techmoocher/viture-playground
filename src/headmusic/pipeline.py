@@ -18,6 +18,7 @@ from collections import deque
 from typing import Callable, Optional
 
 from headmusic.config import reference_rate_hz
+from headmusic.orientation.duplicates import IsolatedDuplicates
 from headmusic.orientation.processor import OrientationProcessor
 from headmusic.recording.writer import SessionWriter
 from headmusic.tracking.gate import GateStatus, TrackingGate
@@ -45,11 +46,12 @@ class Pipeline:
         self._last_rx: Optional[int] = None
         self._stale = False
         self._fixed_stream_config = fixed_stream_config
+        self.duplicates = IsolatedDuplicates.from_config(cfg)  # None: the default, every duplicate timestamp resets
         self.t_stale_ns = int(cfg["gate"]["t_stale_ms"] * 1_000_000)
         self.stats = {"pose_samples": 0, "imu_samples": 0, "valid": 0, "invalid": 0, "gaps": 0,
                       "est_missing": 0, "neutral_attempts": 0, "neutral_accepted": 0, "max_queue": 0,
                       "connected": False, "connection_id": None, "device": {}, "last_neutral": None,
-                      "last_event": None, "source_finished": False}
+                      "last_event": None, "source_finished": False, "duplicates_skipped": 0}
         self._rate_window: deque = deque(maxlen=400)
         if fixed_stream_config:
             self._apply_stream_config(fixed_stream_config)
@@ -110,7 +112,12 @@ class Pipeline:
     def _on_pose(self, s: RawPoseSample) -> None:
         if self.writer:
             self.writer.write_raw_pose(s)  # raw first: processing can never corrupt raw data
+        if self.duplicates is not None and self.duplicates.skips(s):
+            self._on_skipped(s)
+            return
         ps, records = self.processor.process(s)
+        if self.duplicates is not None:
+            self.duplicates.processed(ps)
         if self.writer:
             self.writer.write_processed(ps)
         self._last_seq = s.seq
@@ -127,6 +134,18 @@ class Pipeline:
                 st["est_missing"] += ps.gap_est_missing
             self._history.append(ps)
             self._rate_window.append(ps.device_ts_raw)
+
+    def _on_skipped(self, s: RawPoseSample) -> None:
+        """An isolated duplicate timestamp under "skip_isolated": recorded, and nothing else sees it."""
+        self._last_seq = s.seq
+        if self.writer:
+            self.writer.write_processed(self.duplicates.row(s))
+            self.writer.write_event(Event("duplicate_skipped", s.host_rx_monotonic_ns,
+                                          {"seq": s.seq, "connection_id": s.connection_id}), s.seq)
+        with self._lock:
+            self.stats["pose_samples"] += 1
+            self.stats["invalid"] += 1
+            self.stats["duplicates_skipped"] += 1
 
     def _records(self, records: list[dict]) -> None:
         for r in records:

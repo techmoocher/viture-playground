@@ -1,7 +1,7 @@
 /** Pose sources that need no glasses: the labelled trace on the page clock, and an exported recording. */
 import type { EngineEvent } from '../core/engine.ts';
 import type { EngineInput } from '../core/types.ts';
-import { compareEvents, type Recording } from '../record/import.ts';
+import { compareEvents, type Comparison, type Recording } from '../record/import.ts';
 import { syntheticSource } from '../replay/sampler.ts';
 import type { Trace } from '../replay/trace.ts';
 
@@ -100,7 +100,7 @@ export class RecordingPlayer {
 
   stop(): void { this.running = false; }
 
-  result(events: readonly EngineEvent[]): { identical: boolean; firstDifference: string | null } {
+  result(events: readonly EngineEvent[]): Comparison {
     return compareEvents(this.rec.events, events);
   }
 }

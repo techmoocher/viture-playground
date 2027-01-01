@@ -123,11 +123,11 @@ export function summarise(d: Diagnostic): Summary {
     const stationary = d.info.stationary ? stationaryMetrics(accepted.flatMap((p) => (p.record!.valid && p.record!.evidenceKind !== 'repeat' ? [{ t: measuredAt(p.input), q: p.input.q }] : []))) : null;
     const [p95, p99] = [quantile(callbackMs, 0.95), quantile(callbackMs, 0.99)];
     const fps = 1000 / period;
-    // Only the glasses through the SDK can meet or miss a criterion. A simulation cannot.
-    const measured: Partial<Record<CriterionId, number | null>> = s.source.kind !== 'web-sdk' ? {} : {
+    const still = { rmsJitterDeg: stationary?.rmsJitterDeg ?? null, driftDegPerMin: stationary?.driftDegPerMin ?? null };
+    // Only the glasses can meet or miss a criterion. A simulation cannot. The adapter has no callback per display frame.
+    const measured: Partial<Record<CriterionId, number | null>> = s.source.physical ? still : s.source.kind !== 'web-sdk' ? {} : {
       ...(Math.abs(fps - 60) < 3 ? { callbacks60: perSecond } : Math.abs(fps - 120) < 6 ? { callbacks120: perSecond } : {}),
-      intervalP95: p95 / period, intervalP99: p99 / period,
-      rmsJitterDeg: stationary?.rmsJitterDeg ?? null, driftDegPerMin: stationary?.driftDegPerMin ?? null,
+      intervalP95: p95 / period, intervalP99: p99 / period, ...still,
     };
     return {
       session: s.session, source: s.source, endReason: ends[0]?.reason ?? null, foregroundS: foregroundMs / 1000,
@@ -152,6 +152,7 @@ export function summarise(d: Diagnostic): Summary {
   const kinds = new Set(starts.map((s) => s.source.kind));
   return {
     evidence: kinds.has('web-sdk') ? 'physical: callback delivery only; sensor freshness is unverified'
+      : starts.some((s) => s.source.physical) ? 'physical: timestamped samples through the native adapter; a delay that all samples share, and the display path, are not covered'
       : 'simulation: says nothing about the glasses, the SDK or the display path',
     sessions,
     pageErrors: d.notes.filter((n) => n.text.startsWith('error')).length,

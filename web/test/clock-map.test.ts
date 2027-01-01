@@ -88,3 +88,29 @@ test('after distrust only an answer to a later ping counts', () => {
   ping(c, 1500);
   assert.equal(c.problem(1502), null);
 });
+
+test('the 5 ms limit includes the timer resolution: an answer only counts if its whole range fits', () => {
+  const fits = CLOCK.maxUncertaintyMs - 2 * CLOCK.resolutionMs; // round trip, 4.8 ms
+  const c = new ClockMap();
+  ping(c, 1000, fits / 2 + 0.05, fits / 2);
+  assert.equal(c.problem(1000 + fits + 0.05), 'not_synchronised', 'a round trip of 4.85 ms leaves a range of 5.05 ms');
+  ping(c, 1100, fits / 2 - 0.05, fits / 2);
+  assert.equal(c.problem(1100 + fits - 0.05), null);
+});
+
+test('whenever the clocks count as synchronised, the whole range is at most 5 ms, growth by drift included', () => {
+  for (let rtt = 0.1; rtt < 6; rtt += 0.05) {
+    const c = new ClockMap();
+    ping(c, 1000, rtt / 2, rtt / 2);
+    for (let t = 1000 + rtt; t < 5000; t += 10) {
+      if (c.problem(t) === null) assert.ok(c.uncertaintyMs(t) <= CLOCK.maxUncertaintyMs, `${rtt} ms, ${t}: ${c.uncertaintyMs(t)}`);
+    }
+  }
+});
+
+test('a range that drift widens past 5 ms is too uncertain before it expires', () => {
+  const c = new ClockMap();
+  ping(c, 1000, 2.3, 2.3); // 4.8 ms, and 0.4 ms more per second
+  assert.equal(c.problem(1400), null);
+  assert.equal(c.problem(1600), 'too_uncertain');
+});

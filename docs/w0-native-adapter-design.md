@@ -1,7 +1,8 @@
 # Native pose adapter: design (issue #10)
 
-**Status (2026-12-31): steps 1–4 are implemented with synthetic and recorded sources. No hardware was used.** The live source
-(`--source viture`) and step 5 are not built and need separate approval. Results: [w0-report.md](w0-report.md).
+**Status (2027-01-01): steps 1–4 and the live source are implemented. No hardware was used.** The live source has been tested with a
+fake SDK and a fake capture shim only, on Linux; it has never run on Windows or with glasses. Step 5 needs separate approval for
+each run: [w0-adapter-checklist.md](w0-adapter-checklist.md). Results: [w0-report.md](w0-report.md).
 
 ## Purpose
 
@@ -35,8 +36,18 @@ drop invalid samples, does not record, and never decides whether a pose may cont
 `headmusic.bridge` may import acquisition, orientation, tracking, types and config. Nothing imports `headmusic.bridge` except
 the CLI. `tests/test_architecture.py` gets both rules, plus: no `gesture`, `instrument` or `music` import in the bridge.
 
-Start: `headmusic bridge --source synthetic` or `--source replay --session <folder>`; neither needs glasses. The source starts when
-the page connects. `--source viture` is planned, not offered. Then, only one process may own the glasses, so `view`, `record` and the page's Web SDK source are not used at the same time.
+Start: `headmusic bridge --source synthetic`, `--source replay --session <folder>` or `--source viture`. The source starts when the page
+connects; only then are the glasses opened. Only one process may own them, so `view`, `record` and the page's Web SDK source are not
+used at the same time.
+
+**Live source** (`--source viture`, Windows, pose mode):
+- It is the G0 `VitureSdkSource` and `CaptureShim`, unchanged. The command only connects them to the bridge.
+- `--freq` (default 240) and `--pid` work as in `record`. A rate the glasses do not support falls back as in G0, and the page is told.
+- The terminal shows waiting, connected with the rate, disconnected and SDK errors. Serial number, firmware and PID are not shown or
+  sent; the serial number hash is not even read.
+- These lines are printed by a thread of their own. Selecting text in a Windows console blocks whoever prints, and that must not be
+  the thread that empties the capture ring.
+- Closing the page keeps the glasses open for the next one. Ctrl+C closes them, in about 2 s.
 
 ## Measurement identity and time
 
@@ -67,8 +78,8 @@ therefore a lower bound of the true age. G0 measured lateness above that floor o
 
 | Event | Result |
 |---|---|
-| No answer with a round trip of 5 ms or less yet | No session starts |
-| None for 3 s, or the range grows over 5 ms | Control is blocked at once (`clock_unsynchronised`); samples are acknowledged but not used |
+| No answer yet with an uncertainty of 5 ms or less, **including the resolution of the page's clock** (2 × 0.1 ms) | No session starts |
+| None for 3 s, or the uncertainty (range, clock resolution and drift) grows over 5 ms | Control is blocked at once (`clock_unsynchronised`); samples are acknowledged but not used |
 | The page did not run for 250 ms (sleep, blocked page) | Blocked until a ping sent afterwards is answered |
 | A precise answer that fits | The same session continues. Neutral is kept; the key under the head must be left first |
 | An answer or message that contradicts the range | A clock jumped: the session ends, the mapping starts again, a new neutral is needed |
@@ -95,7 +106,8 @@ JSON text over a WebSocket on `127.0.0.1`. About 200 samples/s in at most 200 me
 - **Flow control.** Socket buffers hold many seconds of samples, so a full socket would never tell the adapter that the page is stuck. At most
   250 ms of samples may be unacknowledged and 250 ms may wait in the queue; then the oldest is dropped.
 - **Diagnostics** (`--diagnostics`, off by default) add to each sample its arrival time and the native findings, and counts to `status`.
-  The page compares them with its own verdict and shows the number of disagreements. Control never reads them.
+  The page compares them with its own verdict and shows the number of disagreements. Control never reads them. The export keeps each
+  sample's native arrival and production time in nanoseconds, so that delays can be recomputed later.
 - **Not sent:** serial number or its hash, firmware, PID, USB path, log text.
 - An unknown version or malformed message closes the connection with a reason. Nothing is guessed.
 
@@ -119,7 +131,7 @@ Limits are the existing ones. The adapter adds none.
 | Page closed | Adapter: socket closes | Queue is emptied. Acquisition continues until `bridge` stops |
 | Two pages | Adapter | The second is refused |
 | Replug or PC sleep | New connection number, or the mapping check | New session, new neutral |
-| Duplicate device timestamp (about one per 10 s in G0) | Page | Gesture reset, as native. See open question 1 |
+| Duplicate device timestamp (about one per 10 s in G0) | Page | Gesture reset by default, as native. See open question 1 |
 
 ## Security and privacy
 
@@ -142,8 +154,9 @@ From the batched simulation in the [report](w0-report.md). The limits stay at 20
 | Per frame, 7–40 ms frames | about 3 ms |
 
 Known part: the acquisition thread drains every 5 ms, so a sample waits 0–5 ms. Target for the software-only measurement: p99 of
-capture-to-page delay ≤ 10 ms. Measured over 10 min on Linux: 8.2 ms in Node, which meets it, and 28.1 ms in the
-Chromium page, which **misses it** because its main thread is busy drawing. Details are in the report.
+capture-to-page delay ≤ 10 ms. Measured on Linux in separate ten-minute runs of one trace: 7.5–8.0 ms in Node, 8.1–8.2 ms in the Chromium
+page with its diagnostics panel hidden, and 26.5 ms with the panel visible, which **misses it**. Windows is not measured. Details are in
+the report.
 
 ## Alternatives
 
@@ -166,15 +179,16 @@ The core install stays NumPy only.
 | 2 | Server and protocol | Wrong origin, host, token, version and second client are refused; no identifier is in any message |
 | 3 | `adapter-source.ts` with clock mapping | A fake server with offset, drift, delay and a jump never makes data look fresher than it is |
 | 4 | Both together, no glasses | The trace through a real socket gives the native commits; each row of the failure table is forced; delay p50/p95/p99 measured over 10 min |
-| 5 | **Separate approval:** fixture run with the glasses | F1 rotation, stationary run, unplug and replug, through the adapter |
+| 5 | **Separate approval for each run:** fixture runs A1–A6 with the glasses | [w0-adapter-checklist.md](w0-adapter-checklist.md) |
 
 Steps 1–4 need no hardware. Existing tests must pass unchanged, and the capture shim, G0 modules and page engine keep their
 behaviour. The live source works on Windows only, because the shim does; steps 1–4 also run on Linux.
 
 ## Open questions for the review
 
-1. **Duplicate timestamps.** Now measured; see the report. Decide for both sides together (native question Q12).
-2. **Live source.** May `--source viture` be added, and step 5 be run?
+1. **Duplicate timestamps.** The same "skip isolated" rule is prepared on both sides and off by default (native question Q12). Adopt it?
+   The fixture evidence decides.
+2. **Step 5.** Are A1–A6 the right runs, and may A1 be run?
 3. **Clock limits.** 5 ms range, 3 s expiry and 250 ms check gap are engineering choices, not validated limits.
 4. **Recording.** Should a run be recorded natively as well, for comparison? Proposal: no. The page's export already holds sequence
    numbers, device and production times.

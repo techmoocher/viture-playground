@@ -15,7 +15,8 @@
     "test": "node --test \"test/*.test.ts\"",
     "trace": "node tools/export-trace.ts",
     "report": "node tools/report.ts",
-    "benchmark": "node tools/bridge-benchmark.ts"
+    "benchmark": "node tools/bridge-benchmark.ts",
+    "adapter-run": "node tools/adapter-run.ts"
   },
   "dependencies": {
     "three": "^0.188.0"

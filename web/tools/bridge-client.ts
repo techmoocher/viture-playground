@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_CONFIG, TICK_MS } from '../src/core/config.ts';
 import { quantile } from '../src/core/stats.ts';
 import { AdapterSource, type SocketLike } from '../src/live/adapter-source.ts';
+import { arrivalDelays } from '../src/record/adapter-run.ts';
 import { Diagnostic } from '../src/record/diagnostic.ts';
 import { exportFiles } from '../src/record/export.ts';
 import { importFiles, replay } from '../src/record/import.ts';
@@ -46,6 +47,21 @@ export async function startAdapter(traceFile: string, origin = ORIGIN): Promise<
 export interface Spread { readonly p50: number; readonly p95: number; readonly p99: number; readonly max: number }
 export const spread = (v: readonly number[]): Spread => ({ p50: quantile(v, 0.5), p95: quantile(v, 0.95), p99: quantile(v, 0.99), max: quantile(v, 1) });
 
+export interface DelayReport extends Spread {
+  /** Share of samples above the 10 ms target. */
+  readonly over10msPct: number;
+  /** Shows whether a tail belongs to the whole run or to one disturbance. */
+  readonly p99PerMinute: readonly number[];
+}
+export function delayReport(rows: readonly { readonly t: number; readonly ms: number }[]): DelayReport {
+  const minutes: number[][] = [];
+  for (const { t, ms } of rows) (minutes[Math.floor((t - rows[0]!.t) / 60_000)] ??= []).push(ms);
+  return {
+    ...spread(rows.map((r) => r.ms)), over10msPct: (100 * rows.filter((r) => r.ms > 10).length) / rows.length,
+    p99PerMinute: Array.from(minutes, (m) => (m ? Number(quantile(m, 0.99).toFixed(1)) : 0)),
+  };
+}
+
 export type Fault =
   | { readonly kind: 'kill' } // the adapter dies
   | { readonly kind: 'hang' | 'block' | 'stall'; readonly ms: number }; // adapter frozen; page blocked; connection carries nothing
@@ -60,8 +76,8 @@ export interface Result {
   readonly missing: number;
   /** From the simulated SDK callback to the page's handler, by the shared clock. */
   readonly delayMs: Spread;
-  /** The same as the page itself can bound it. */
-  readonly delayBoundMs: Spread;
+  /** The same as the page itself can bound it, from the recorded native arrival times. */
+  readonly delayBoundMs: DelayReport;
   /** How much older the page takes a sample than it is. Negative would mean "fresher than it is". */
   readonly mappingErrorMs: { readonly min: number; readonly max: number };
   readonly maxUncertaintyMs: number;
@@ -188,7 +204,7 @@ export async function playThrough(adapter: Adapter, o: Options): Promise<Result>
   const interruptions: Record<string, number> = {};
   for (const { event: e } of run.events) if (e.type === 'interruption') interruptions[e.reason!] = (interruptions[e.reason!] ?? 0) + 1;
   return {
-    samples: total, received: d.samples, unused: d.unused, dropped: d.dropped, missing, delayMs: spread(delays), delayBoundMs: spread(d.delays),
+    samples: total, received: d.samples, unused: d.unused, dropped: d.dropped, missing, delayMs: spread(delays), delayBoundMs: delayReport(arrivalDelays(run.poses.map((p) => p.input))),
     mappingErrorMs: { min: minError, max: maxError }, maxUncertaintyMs: d.maxUncertaintyMs, clockLosses: d.clockLosses,
     nativeInvalid: d.nativeInvalid, disagreements: d.disagreements, commits, releases, interruptions, sessionEnds,
     replayIdentical: replay(importFiles(exportFiles(run))).identical,

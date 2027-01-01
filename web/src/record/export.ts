@@ -2,12 +2,13 @@
 import type { Diagnostic } from './diagnostic.ts';
 import { summarise } from './summary.ts';
 
-export const FORMAT = 'headmusic-w0-web/2';
+export const FORMAT = 'headmusic-w0-web/3';
 export type Files = Record<string, string>;
 
 export const POSE_COLUMNS = [
   'n', 'session', 't_callback_ms', 't_frame_ms', 'qw', 'qx', 'qy', 'qz', 'sdk_roll_deg', 'sdk_pitch_deg', 'sdk_yaw_deg',
   'production_seq', 'production_ms', 'device_ms', // inputs, enough to replay
+  'native_arrival_ns', 'native_produced_ns', // diagnostics of the native adapter, on its host clock
   'valid', 'flags', 'evidence_kind', 'authorised', 'neutral_id',
   'rel_qw', 'rel_qx', 'rel_qy', 'rel_qz', 'rel_yaw_deg', 'rel_pitch_deg', 'rel_roll_deg', // derived
 ] as const;
@@ -22,6 +23,7 @@ export function exportFiles(d: Diagnostic): Files {
   const files: Files = {
     'poses.csv': csv(POSE_COLUMNS, d.poses.map(({ n, input: i, record: r }) => [
       num(n), num(i.session), num(i.t), num(i.tFrame), ...nums(i.q, 4), ...nums(i.sdkEuler, 3), num(i.production?.seq), num(i.production?.tMs), num(i.production?.deviceMs),
+      String(i.native?.arrivalNs ?? ''), String(i.native?.producedNs ?? ''),
       ...(r ? [r.valid ? '1' : '0', r.flags.join('|'), r.evidenceKind, r.authorised ? '1' : '0', num(r.neutralId)] : ['', 'discarded', '', '', '']),
       ...nums(r?.quatRel, 4), ...nums(r?.euler, 3),
     ])),
@@ -43,12 +45,15 @@ function sessionJson(d: Diagnostic): object {
   const starts = d.inputs.flatMap(({ input: i }) => (i.type === 'session_start' ? [i] : []));
   const live = starts.some((s) => s.source.kind === 'web-sdk');
   const ids = starts.some((s) => s.source.productionIds);
+  const adapter = starts.some((s) => s.source.kind === 'native-adapter');
+  const native = d.poses.some((p) => p.input.native);
   const missing: Record<string, string> = {
     device_identifiers: 'left out on purpose: no serial number, hash or HID path is read',
     physical_latency: 'not measurable in the browser: no production time and no photon time',
   };
   if (!ids) missing['production_time'] = 'none supplied: Web SDK 2.4.2 documents no sequence number or timestamp for a pose';
-  if (!d.reports.length) missing['reports.csv'] = live ? 'no HID input report was observed' : 'no HID device: the source is synthetic or a recording';
+  if (adapter && !native) missing['native_arrival'] = 'the adapter was started without --diagnostics';
+  if (!d.reports.length) missing['reports.csv'] = live ? 'no HID input report was observed' : adapter ? 'the native adapter reads no HID reports' : 'no HID device: the source is synthetic or a recording';
   if (!d.frames.length) missing['frames.csv rows'] = 'no animation frame was recorded';
   if (!d.info.stationary) missing['stationary metrics'] = 'the run was not declared stationary';
   return {
@@ -63,7 +68,8 @@ function sessionJson(d: Diagnostic): object {
       poses_t_frame: 't_frame_ms is the requestAnimationFrame timestamp that the callback ran in',
       production: ids ? 'production_ms comes from the source, on the page timeline; device_ms is the device clock, if the source maps it' : 'absent',
       reports: 't_event_ms is Event.timeStamp, t_arrival_ms is performance.now() in the listener. Transport activity only: no pairing with poses',
-      ...(starts.some((s) => s.source.kind === 'native-adapter') ? { adapter: 'production_ms is the adapter\'s estimate (device time + least delay seen) at the early end of the proven clock range: the data may be up to 5 ms younger. A delay that all samples share cannot be seen' } : {}),
+      ...(adapter ? { adapter: 'production_ms is the adapter\'s estimate (device time + least delay seen) at the early end of the proven clock range: the data may be up to 5 ms younger. A delay that all samples share cannot be seen' } : {}),
+      ...(native ? { native: 'native_arrival_ns (SDK callback) and native_produced_ns are exact times of the adapter\'s host clock. Arrival on the page timeline = production_ms + (native_arrival_ns - native_produced_ns) / 1e6, with the same uncertainty as production_ms' } : {}),
       events: 't is the time of the input that caused the event',
     },
     counts: { poses: d.poses.length, frames: d.frames.length, reports: d.reports.length, events: d.events.length },

@@ -7,7 +7,7 @@
  */
 import { quantile } from '../core/stats.ts';
 import type { EngineInput, Quat, SourceInfo } from '../core/types.ts';
-import { CLOCK, ClockMap, type ClockProblem } from './clock-map.ts';
+import { CLOCK, ClockMap, precise, type ClockProblem } from './clock-map.ts';
 
 export const PROTOCOL_VERSION = 1;
 const PING_RETRY_MS = 100;
@@ -169,14 +169,14 @@ export class AdapterSource {
       case 'pong':
         if (m.t0 !== this.lastPing) return; // late answer to a ping that was already repeated
         // An imprecise answer counts as none, so that the next ping follows soon.
-        this.answered = t - m.t0 <= CLOCK.maxUncertaintyMs;
+        this.answered = precise(m.t0, t);
         if (this.clock.pong(m.t0, m.host, t) === 'step') this.step();
         else this.update(t);
         return;
       case 'stream_start':
         this.endSession('stream_replaced');
         this.stream = {
-          kind: 'native-adapter', label: `Native adapter, ${this.kind}`, productionIds: true, delivery: 'batched',
+          kind: 'native-adapter', label: `Native adapter, ${this.kind}`, physical: this.kind === 'viture', productionIds: true, delivery: 'batched',
           sampleIntervalMs: m.intervalMs, requestedHz: m.requestedHz, selectedHz: m.selectedHz,
         };
         this.update(t);
@@ -202,6 +202,7 @@ export class AdapterSource {
       this.deps.push({
         type: 'pose', t, tFrame: null, session: this.session, q: r.q, sdkEuler: null,
         production: { seq: r.seq, tMs: this.clock.toPage(r.produced, t), deviceMs: Number(r.device - this.deviceBase) / 1e6 },
+        ...(m.rx ? { native: { arrivalNs: m.rx[i]!, producedNs: r.produced } } : {}),
       });
       if (!m.rx) return;
       if (d.delays.length < MAX_DELAYS) d.delays.push(t - this.clock.toPage(m.rx[i]!, t)); // at most the mapping's uncertainty too long

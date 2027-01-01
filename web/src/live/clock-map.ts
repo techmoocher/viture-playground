@@ -6,7 +6,7 @@
  * intersected and widened with time for drift. The LOWER end is used: an error makes data look older, never fresher.
  */
 export const CLOCK = {
-  /** A wider range is no synchronisation. Also the most that it can add to the reported age. */
+  /** A wider range is no synchronisation. Includes the timer resolution and drift, so nothing can add more to the reported age. */
   maxUncertaintyMs: 5,
   /** Time since the last precise answer, after which the clocks no longer count as synchronised. */
   expiryMs: 3000,
@@ -20,6 +20,9 @@ export const CLOCK = {
 } as const;
 
 export type ClockProblem = 'not_synchronised' | 'revalidating' | 'expired' | 'too_uncertain';
+
+/** True if the range that this answer proves, timer resolution included, is within the limit. */
+export const precise = (t0: number, t3: number): boolean => t3 - t0 + 2 * CLOCK.resolutionMs <= CLOCK.maxUncertaintyMs;
 
 export class ClockMap {
   private base: bigint | null = null; // host time 0 of the offsets: keeps them exact in a double
@@ -36,7 +39,7 @@ export class ClockMap {
     this.base ??= host;
     const h = this.ms(host);
     const ok = this.narrow(t0 - h, t3 - h, t3);
-    if (ok && t3 - t0 <= CLOCK.maxUncertaintyMs) {
+    if (ok && precise(t0, t3)) {
       this.proven = t0;
       this.distrusted = false;
     }
@@ -58,7 +61,7 @@ export class ClockMap {
     if (this.proven === null) return 'not_synchronised';
     if (this.distrusted) return 'revalidating';
     if (t - this.proven > CLOCK.expiryMs) return 'expired';
-    return this.uncertaintyMs(t) > CLOCK.maxUncertaintyMs + 2 * CLOCK.resolutionMs ? 'too_uncertain' : null;
+    return this.uncertaintyMs(t) > CLOCK.maxUncertaintyMs ? 'too_uncertain' : null;
   }
 
   uncertaintyMs(t: number): number { return this.hi - this.lo + 2 * this.drift(t); }

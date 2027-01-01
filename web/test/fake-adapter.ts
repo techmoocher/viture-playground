@@ -22,6 +22,7 @@ export class World {
   sensor = true;
   blocked = false;
   yaw = 0;
+  kind = 'synthetic';
   /** Extra fields of samples messages, and a last change to each message. */
   decorate: (m: Record<string, unknown>) => unknown = (m) => m;
 
@@ -91,7 +92,7 @@ export class World {
     const m = JSON.parse(text) as Record<string, unknown>;
     this.sent.push(m);
     if (m['type'] === 'hello') {
-      this.send({ type: 'welcome', version: 1, source: 'synthetic', diagnostics: false });
+      this.send({ type: 'welcome', version: 1, source: this.kind, diagnostics: false });
       this.stream();
     } else if (m['type'] === 'ping' && this.answers) this.send({ type: 'pong', t0: m['t0'], host: this.ns(this.host()) });
     else if (m['type'] === 'ack') this.acked += m['n'] as number;

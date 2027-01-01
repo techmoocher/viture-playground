@@ -84,5 +84,5 @@ test('a recording plays at its own pace and reports whether its events were repr
   assert.equal(p.running, true);
   p.frame(9000 + 1e6);
   assert.equal(p.running, false);
-  assert.deepEqual(p.result(d.events.map((e) => e.event)), { identical: true, firstDifference: null });
+  assert.deepEqual(p.result(d.events.map((e) => e.event)), { identical: true, rounded: 0, firstDifference: null });
 });

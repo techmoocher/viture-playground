@@ -5,7 +5,7 @@ import type { W0Config } from '../src/core/config.ts';
 import { quantile } from '../src/core/stats.ts';
 import type { EngineEvent } from '../src/core/engine.ts';
 import { batchInputs, runChecked, TRANSPORTS, type CheckedRun, type Transport } from '../src/replay/batched.ts';
-import { DUPLICATE_SCENARIOS, withDuplicates, type DuplicateScenario } from '../src/replay/duplicates.ts';
+import { DUPLICATE_SCENARIOS, withDuplicates, withDuplicateStress, type DuplicateScenario } from '../src/replay/duplicates.ts';
 import { frameInputs, frameTimes, runInputs, type Commit, type Schedule } from '../src/replay/sampler.ts';
 import { compare, intended, pool, windows, type Comparison } from '../src/replay/score.ts';
 import { buildTrace, type Trace } from '../src/replay/trace.ts';
@@ -95,6 +95,8 @@ export function evaluateBatched(trace: Trace, native: NativeReference, schedule:
 
 /** One fixed trace with duplicates, all isolated, which scripts/w0_native_reference.py also gives to the native code. */
 export const DUPLICATE_TRACE = withDuplicates(buildTrace(), DUPLICATE_SCENARIOS['G0 rate']!, 1, 5000);
+/** As above, with every pattern around the isolation rule and one duplicate inside the calibration. */
+export const STRESS_TRACE = withDuplicateStress(buildTrace());
 
 export interface DuplicateEvaluation {
   readonly duplicates: number;

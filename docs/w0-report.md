@@ -1,8 +1,33 @@
 # W0 report: pose freshness in Chromium (issue #10)
 
-**Status (2026-12-31):** the hardware-independent part is complete, now including the native adapter (steps 1–4 of its design)
-with synthetic and recorded sources. **No live run was made**, so every physical criterion is untested. Physical runs, the
-adapter's live source, public hosting and W1 wait for separate approval.
+**Status (2027-01-01):** the hardware-independent part is complete, now including the adapter's Windows live source. That source has
+been tested with a fake SDK and a fake capture shim only, on Linux. **No live run was made**, so every physical criterion is untested.
+Each physical run, public hosting and W1 wait for separate approval.
+
+## Changes after the third review
+
+| Request | Result |
+|---|---|
+| Live adapter | `headmusic bridge --source viture` connects the unchanged G0 acquisition to the page. Never run on Windows or with glasses |
+| 1. Commit attribution | Corrected; the defect is explained below. It also made a second defect visible, in the page itself: see "A defect after invalid samples" |
+| 2. Clock limit | 5 ms now includes the resolution of the page's clock (2 × 0.1 ms) and drift, at the start and all the time |
+| 3. Arrival times | Exports hold each sample's native arrival and production time in ns, if the adapter runs with `--diagnostics` (export format 3) |
+| 4. Controlled comparisons | Done: six separate ten-minute runs of one trace. Delay p99: Node 7–8 ms, panel hidden 8.1–8.2 ms, **panel visible 26.5 ms**. The panel causes the missed 10 ms target |
+| 5. Checklist | [A1–A6](w0-adapter-checklist.md). Their content is a proposal: neither the issue nor the repository defines them |
+| 6. Duplicates | Default still reset. The same isolated rule, with calibration and the 100 ms rule, is prepared on both sides, off |
+| 7. F7 | New question; the old one could not be answered by frame snapshots. F1–F10 retained, F11–F15 deferred |
+
+**The attribution defect.** The benchmark looked for the deciding sample by time: the last one at or before the commit. Samples of one
+message share one arrival time, so it took the last sample of the message, not the one that decided. That was the "difference of up to
+5 ms" in the previous report; it was never in the engine. The recording already held the index of the deciding input, which is now
+used. Regression tests with several samples at one time fail with the old rule by 5 to 30 ms. Commit ages in the previous report
+were affected; the delays were not.
+
+**Duplicates, both sides.** Native has one small filter in front of the processor, so the neutral capture, the gate and the gesture code
+never see a skipped sample. The gesture code of `ca0f780` is unchanged. Evidence that both sides are the same:
+- 20 shared cases (`tests/data/isolated_duplicates.json`) give the same skipped, invalid and calibration results in Python and the page;
+- a seven-minute stress trace with spacings on both sides of 100 ms and a duplicate inside the calibration gives the same skipped
+  samples, the same first sample after calibration and the same commits, with `ca0f780` behind the native filter.
 
 ## Changes after the second review
 
@@ -13,7 +38,7 @@ adapter's live source, public hosting and W1 wait for separate approval.
 | 3. Reset or skip | An experimental "skip isolated" policy removes nearly all of that. **The default is still reset** |
 | 4. Clock uncertainty | Enforced at every tick, frame and message, with expiry, sleep and recovery |
 | 5. Diagnostics and backlogs | `--diagnostics` sends the native findings; the page counts disagreements. A backlog is limited to about 0.5 s |
-| 6. Ten-minute benchmark | Done, 121,671 and 121,726 samples. None dropped, all native commits matched. Delay p99 8.2 ms in Node, **28.1 ms in the Chromium page, which misses the 10 ms target** |
+| 6. Ten-minute benchmark | Done: delay p99 8.2 ms in Node, 28.1 ms in the Chromium page. Both ran at once; replaced by the controlled runs below |
 | 7. Limits kept | Localhost only. No glasses, no public deployment, no W1. Gesture parameters, thresholds and `ca0f780` are unchanged |
 
 **What was wrong in the blockage simulator.** The earlier result "1,728 runs, no violation" was partly untested, because:
@@ -93,17 +118,18 @@ These say nothing about the glasses, the SDK's real behaviour or the display pat
 
 | Check | Result |
 |---|---|
-| Web test suite | 242 passed, 0 failed |
-| Python suite | 199 passed, 14 skipped (they need glasses, the shim or the Windows SDK) |
+| Web test suite | 283 passed, 0 failed |
+| Python suite | 235 passed, 14 skipped (they need glasses, the shim or the Windows SDK) |
 | Port against the native FSM, same trace at the native sample rate | 277 of 277 commits on the same samples |
 | Hardest case: identical quaternions, one held, one frozen at 40 ms | With ids: held commits once, frozen never. Without ids: identical output, `UNVERIFIED`, blocked |
 | SDK slot frozen while HID traffic continues | Never commits |
 | Fault matrix: sensor, SDK and main-thread stalls of 16/33/50/100/250/500 ms, all rates, 12 offsets, two modes | 5,184 runs, no stale commit, duplicate or reactivation |
 | **Batched** fault matrix, corrected: sensor, transport and page stalls and lost samples, 60 Hz, 120 Hz and variable, 12 offsets, two transports, per frame and on arrival, three orders after a block | 5,184 runs. No commit on less than 80 ms of consecutive data, no output after any page task on data over 100 ms old |
 | Real adapter process and socket, each failure forced | 8 of 8 pass, see below |
+| Live source with a fake SDK and fake shim: nothing opened before the page connects, unplug and replug, SDK error, unsupported rate, no identifier read, sent or printed, closed at the end | 8 of 8 pass |
 | Hidden tab, resume, unplug, rapid restart, panic, late and duplicate callbacks, 10 connect cycles (fake SDK) | Pass; one subscription and no overlapping SDK commands |
-| Replay of an exported recording | Identical logical events |
-| Deliberately broken rules | Earlier rounds 59 of 59 detected. This round: 64 of 65. 14 were not detected at first, which led to new or stricter tests. The last one changes no result: it guards number precision that whole-millisecond timestamps do not need |
+| Replay of an exported recording | Identical logical events; decimals may differ in rounding in another browser version |
+| Deliberately broken rules | Second review: 64 of 65 detected. Third review: 45 of 46, after two tests were made stricter. The two undetected ones change no result |
 
 ### Gesture agreement and added delay
 
@@ -136,7 +162,7 @@ difference on that common timeline, **not physical latency**. Reproduce with `np
 - **60 Hz with ids misses the 35 ms p95 limit by 0.4 ms.** The rules were not tuned to hide it. An 80 ms dwell is 4.8 frames
   at 60 Hz, so some commits wait for a sixth frame; the result moves by several ms with the frame phase.
 - **The experimental row is not evidence that the policy is safe.** It assumes that every new measurement changes the pose
-  value, which only a fixture run can show.
+  value, which frame snapshots cannot show (see F7 in the checklist).
 - **Against the labels** the native FSM itself agrees in 216 of 245 windows (2 missed, 34 extra). Nearly all of that is slow
   crossings (16 of 35), where the direct profile activates the keys it passes. The browser results against the labels are
   88–91 %, except 54.9 % for the last row.
@@ -176,10 +202,10 @@ arrival; agreement is with native on the trace **without** duplicates. 1,000 cal
 |---|---|---|---|---|---|---|
 | G0 rate | reset (default) | 97.1 | 5.73 | 147 (7.7 %) | 11.0 | 24.4 |
 | G0 rate | skip isolated | 100.0 | 0.02 | 0 | 0.1 | 0.2 |
-| 10 × G0 rate | reset | 77.7 | 23.94 | 724 (45.2 %) | 59.8 | 95.5 |
+| 10 × G0 rate | reset | 77.9 | 23.96 | 725 (45.1 %) | 59.7 | 95.5 |
 | 10 × G0 rate | skip isolated | 97.6 | 4.69 | 132 (6.9 %) | 8.9 | 23.5 |
-| Two at once | reset | 97.0 | 5.71 | 147 (7.7 %) | 11.1 | 24.4 |
-| Two at once | skip isolated | 97.0 | 5.71 | 148 (7.8 %) | 11.1 | 24.4 |
+| Two at once | reset | 97.1 | 5.73 | 147 (7.7 %) | 11.0 | 24.4 |
+| Two at once | skip isolated | 97.1 | 5.73 | 148 (7.8 %) | 11.0 | 24.4 |
 | Two within 50 ms | reset | 96.7 | 5.73 | 147 (7.8 %) | 11.3 | 24.7 |
 | Two within 50 ms | skip isolated | 97.3 | 5.73 | 155 (8.1 %) | 10.9 | 24.7 |
 
@@ -190,9 +216,10 @@ arrival; agreement is with native on the trace **without** duplicates. 1,000 cal
   did not jump, and no other duplicate was skipped in the last 100 ms. It earns no dwell time and does not renew the data's age.
   Everything else still resets, as the two-duplicate rows show. No run of either policy broke a safety rule.
 - **Parity:** on a trace with isolated duplicates, "reset" and "skip isolated" give exactly the commits of `ca0f780` with its
-  settings `reset` and `skip`. One difference remains: native rejects a calibration with a skipped sample, W0 does not.
-- **Recommendation:** adopt skip isolated on both sides together (native question Q12), after the fixture run confirms that
-  duplicates still look as in G0. Until then the default stays.
+  settings `reset` and `skip`. `ca0f780`'s own `skip` has no 100 ms rule and rejects a calibration with a skipped sample. The new native
+  filter, in front of it, closes both differences.
+- **Recommendation:** adopt skip isolated on both sides together (native question Q12), if the fixture evidence supports it. The recorded
+  G0 sessions can be judged first, without a hardware run; see [the checklist](w0-adapter-checklist.md). Until then the default stays.
 
 ### Native adapter without glasses
 
@@ -209,33 +236,50 @@ The page's own source, engine and recorder against a real `headmusic bridge` pro
 | Page blocked 2 s | Adapter drops the 280 oldest samples. The page releases on its first task afterwards, so output lasted 2 s (limitation 7) |
 | Sensor paused 500 ms | Released by age |
 
-**Ten-minute benchmark** (601 s, 364 selections, `npm run benchmark`). Two adapters ran at the same time on one laptop (4-core
-i5-10310U, Linux, normal desktop in use). Node shares the adapter's clock, so its delays are exact. The Chromium page can only give
-an upper bound, too long by at most its clock uncertainty (2.3 ms).
+**Controlled ten-minute runs** (`npm run benchmark`). One trace for all: 121,726 samples in 601 s, 364 selections, 55 duplicates at the G0
+rate, SHA-256 `a22228aa…a267542`. One run at a time, each with a new adapter, browser profile and client, in the order of the table, so that a
+slow change of the computer would show up as a difference between the first and second run of a condition. Node shares the adapter's
+clock, but for comparison all delays are the upper bound that the page itself can prove (too long by at most 2.4 ms).
 
-| | Node client, clean trace | Page in headless Chromium 159, duplicates at the G0 rate |
-|---|---|---|
-| Delay p50 | 3.5 ms | 4.7 ms |
-| Delay p95 | 6.3 ms | 13.7 ms |
-| Delay p99 (target 10 ms) | 8.2 ms | **28.1 ms, misses** |
-| Delay maximum | 86.9 ms | 81.4 ms |
-| Samples received / dropped | 121,671 / 0 | 121,726 / 0 |
-| Interruptions while running | 0 | 55, one for each of the 55 duplicates |
-| Native commits matched / missed / extra | 412 / 0 / 0 | 413 / 0 / 0 (deciding sample differs by at most 5 ms) |
-| Clock uncertainty, highest; losses | 2.9 ms; 0 | 2.3 ms; 0 |
-| Native and page verdicts that differ | 0 | 0 |
-| Replay of the whole run | Identical | Identical |
-| Adapter: CPU, memory | 23 % of one core, at most 24 MB | 22 % of one core, at most 24 MB |
-| Client: CPU, memory | 9 % of one core, 449 MB at the end | 70 % of one core, 454 → 561 MB (all browser processes) |
+| Order | Condition | Delay p50 / p95 / p99 (ms) | Over 10 ms | Maximum (ms) | Same sample as native | Client CPU, memory |
+|---|---|---|---|---|---|---|
+| 1 | Node | 4.0 / 6.9 / 7.5 | 0.30 % | 29.3 | 413 of 413 | 9 %, 430 MB |
+| 2 | Page, panel visible | 4.8 / 14.4 / **26.5** | 6.62 % | **100.5** | **412 of 413** | 73 %, 570 MB |
+| 3 | Page, panel hidden | 5.0 / 7.7 / 8.2 | 0.03 % | 48.4 | 413 of 413 | 71 %, 500 MB |
+| 4 | Page, panel hidden | 5.0 / 7.7 / 8.1 | 0.04 % | 47.1 | 413 of 413 | 71 %, 502 MB |
+| 5 | Page, panel visible | 5.0 / 16.0 / **26.5** | 7.33 % | 44.8 | 413 of 413 | 80 %, 569 MB |
+| 6 | Node | 4.8 / 7.7 / 8.0 | 0.43 % | 33.7 | 413 of 413 | 12 %, 431 MB |
 
-- **Delay** runs from the simulated SDK callback to the page's handler. Up to 5 ms of it is the adapter's own drain interval.
-- **The data never looked fresher than it was:** in Node the page took each sample as 0.2–1.4 ms older than the truth.
-- **Why the page misses the target:** the samples wait for its main thread. A trace showed layout and painting of the diagnostic panel
-  (about 10 ms, four times a second); with the panel hidden, p99 was 8.4 ms in an 8 s run. That does not explain the whole tail of the
-  ten minutes, which also holds other load on the laptop. The page had a worse defect, a needless layout on every frame, now fixed.
-- **What it means:** the gesture limits (20 ms median, 35 ms p95) are not at risk, and the maximum stayed under 100 ms, but by less
-  than 20 ms. W1 should keep heavy page work away from sample handling, for example in a worker, and measure again on Windows.
-- **Memory** grows because the whole run is kept for export, about 120,000 poses. The adapter's own memory did not grow.
+In every run: no sample lost or dropped, 55 interruptions for the 55 duplicates, no clock loss, no verdict that differs from native. CPU is in
+percent of one core; the adapter used 22–31 % and at most 26 MB.
+
+- **The diagnostics panel causes the missed target.** Visible and hidden differ by 18 ms at p99; two runs of one condition by at most
+  0.5 ms. With the panel hidden the page meets the 10 ms target. The p99 of each minute is steady (24–27 ms visible, 8.0–8.4 ms
+  hidden), so it is neither a single disturbance nor growth over time.
+- **One run lost a chord, and looking into it exposed a defect of the page**, described next. These six runs were made before it was
+  fixed. The delays do not depend on it; the commit counts do. In run 2 the data also passed 100 ms of age once, which releases the
+  output on purpose. That run's recording was not kept, so which of the two cost the chord is not known.
+- **The maximum is not solved by hiding the panel:** 47–48 ms, half of the 100 ms limit.
+- **Other load:** a normal desktop with an open web browser. The whole computer used 92–123 % of one core in runs 1–5 and 47 % in run 6.
+  Delays follow the panel, not this load: run 2 and run 5 agree at p99 with 123 % and 99 %.
+- **Limits:** Linux, headless Chromium 159, simulated samples. Delay runs from the simulated SDK callback to the page's handler, and up to
+  5 ms of it is the adapter's drain interval.
+- **What it means:** hide the panel (key `D`) when delay matters. W1 should keep heavy page work away from sample handling, and the
+  numbers must be measured again on Windows.
+
+**A defect after invalid samples, found and fixed.** After an invalid sample the page ignored everything measured before that sample
+*arrived*. Native ignores only what was measured *up to* it. Samples that arrive late or together were therefore lost for a few ms after
+each duplicate. If the head entered a key in that time, the page took the key as already under the head and kept it blocked, and the chord
+was lost. The earlier parity checks used no transport delay, which hid this. With ten times the G0 duplicate rate, the same chord was lost in
+four of four browser runs (51 of 52). After the fix all four give 52 of 52. Regression tests cover every transport except outages. A
+sample whose own time cannot be trusted still outdates everything up to its arrival.
+
+**Replay across browser versions.** Both visible runs reported that their replay was not identical; the other four were. Their exports had
+not been kept. In three shorter runs the mismatch came back once: same events, times, chords and verdicts, but two descriptive numbers of the
+calibration differed in the last digit. Cause: Chromium 159, which records, and the older engine that replays (Chromium 142) round `atan2`,
+`asin`, `sin` and `cos` differently, which JavaScript allows. The panel has no part in it. The comparison now accepts a difference of 10⁻¹²
+in derived decimals only, reports how many events have one, and stays exact for everything else. The benchmark now keeps an export whose
+replay differs or whose commits do. Six further ten-minute recordings replayed identically, two of them with one rounded event.
 
 ### Real Chromium, synthetic motion
 
@@ -261,9 +305,11 @@ covered browser pane stopped its animation frames for about 1 s at a time while 
 | Quaternion order, signs and direction through the Web SDK | **Untested.** Assumed equal to G0, `q_WH` |
 | 10/10 connect cycles, 30 min endurance, load levels | **Untested** |
 | HID listener beside the real SDK, interface layout of a real Pro | **Untested** |
-| Does a still pose change with every measurement? | **Untested.** Decides whether the experimental policy means anything |
+| How often is a snapshot of an untouched fixture repeated? | **Untested** (F7). Descriptive: it can rule the experimental policy out, not validate it |
+| Live source of the adapter: connection, rate, signs, delay, unplug, sleep | **Untested** (A1–A6) |
 
-The proposed runs are in [w0-fixture-checklist.md](w0-fixture-checklist.md). None starts without approval.
+The proposed runs are in [w0-fixture-checklist.md](w0-fixture-checklist.md) (Web SDK, F1–F10) and
+[w0-adapter-checklist.md](w0-adapter-checklist.md) (adapter, A1–A6). None starts without approval.
 
 ## Findings in the shipped Web SDK 2.4.2 (read in its JavaScript, not observed on glasses)
 
@@ -314,14 +360,16 @@ The proposed runs are in [w0-fixture-checklist.md](w0-fixture-checklist.md). Non
 
 | Option | Gives | Cost and risk |
 |---|---|---|
-| **A. Native adapter (recommended)** | Reuses G0 capture; sends `{seq, production time, quaternion}` to the page over a localhost WebSocket. The engine accepts it, in simulation. [Design](w0-native-adapter-design.md) | Built and tested without glasses. Left: the live source on Windows, and a fixture run. No pure-web demo |
+| **A. Native adapter (recommended)** | Reuses G0 capture; sends `{seq, production time, quaternion}` to the page over a localhost WebSocket. The engine accepts it, in simulation. [Design](w0-native-adapter-design.md) | Built, including the live source, and tested without glasses. Left: a first start on Windows and the fixture runs. No pure-web demo |
 | **B. Ask VITURE** for a sequence number and device timestamp in `onPose` | Verified control in the browser alone | Outside our control. Worth asking now, in parallel |
-| **C. Pose change as evidence** | Browser-only, experimental | Only if the fixture shows that a still pose changes with every measurement. Never "verified" |
+| **C. Pose change as evidence** | Browser-only, experimental | No planned run can validate it: a page cannot see what happens between two frames. Never "verified" |
 
 The 60 Hz delay is solved by full samples (option A), not by a looser limit. Snapshots at 60 Hz still miss it.
 
 ## Decisions for the review
 
-1. Duplicate timestamps: keep reset, or adopt skip isolated on both sides.
-2. Approve the adapter's live source (`--source viture`) and step 5 of its design, or change them first.
-3. Approve or change the fixture runs F1–F13.
+1. Are A1–A6 the right runs? If so, approve A1 alone, after the steps without glasses in its checklist.
+2. Duplicate timestamps: what evidence is enough to adopt skip isolated? The checklist proposes the questions.
+3. Should A3 be run with the diagnostics panel hidden? Recommended: visible adds about 18 ms at p99, which would mask the delay of Windows,
+   USB and the SDK.
+4. F1–F10 stay useful only for the browser-only path. Run them before or after A1–A6, or only if that path is still wanted?

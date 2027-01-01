@@ -18,6 +18,14 @@ export interface Production {
   readonly deviceMs?: number;
 }
 
+/** Host times of a sample in the native process, exact. Recorded as diagnostics only: no rule reads them. */
+export interface NativeTimes {
+  /** When the SDK callback delivered it there. */
+  readonly arrivalNs: bigint;
+  /** The estimated production time that `Production.tMs` was mapped from. */
+  readonly producedNs: bigint;
+}
+
 /**
  * snapshot: at most one pose per animation frame, the newest; the ones in between are skipped by design.
  * batched:  every measurement is delivered, several per frame; a missing one is lost data.
@@ -30,6 +38,8 @@ export type EvidencePolicy = 'verified-only' | 'pose-change';
 export interface SourceInfo {
   readonly kind: 'web-sdk' | 'native-adapter' | 'synthetic' | 'recording';
   readonly label: string;
+  /** Native adapter: true if its samples come from connected glasses, not from a simulation or a recorded session. */
+  readonly physical?: boolean;
   /** True only if the source documents a per-pose production identity. */
   readonly productionIds: boolean;
   readonly delivery: Delivery;
@@ -56,6 +66,7 @@ export type EngineInput =
       /** SDK roll, pitch, yaw as delivered (recorded, never used). */
       readonly sdkEuler: readonly [number, number, number] | null;
       readonly production: Production | null;
+      readonly native?: NativeTimes;
     }
   /** The source's clock mapping was lost (a problem) or proven again (null). Sources on the page clock never send it. */
   | { readonly type: 'clock'; readonly t: number; readonly session: number; readonly problem: string | null }

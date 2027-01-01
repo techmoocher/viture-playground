@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_CONFIG, withPolicy } from '../src/core/config.ts';
+import type { EngineEvent } from '../src/core/engine.ts';
 import type { EngineInput } from '../src/core/types.ts';
 import { Diagnostic, LIMITS, type RunInfo } from '../src/record/diagnostic.ts';
 import { exportFiles } from '../src/record/export.ts';
-import { importFiles, replay } from '../src/record/import.ts';
+import { compareEvents, importFiles, replay } from '../src/record/import.ts';
 import { readZip, writeZip } from '../src/record/zip.ts';
 import { batchInputs, TRANSPORTS } from '../src/replay/batched.ts';
 import { frameInputs, frameTimes } from '../src/replay/sampler.ts';
@@ -116,8 +117,35 @@ test('a batched recording replays exactly, device timestamps included', () => {
   assert.equal(replay(again).identical, true);
 });
 
-test('a recording of the first format is refused: the rules it was made with have changed', () => {
+test('recordings of earlier formats are refused: rules or columns have changed since', () => {
   const files = exportFiles(record(true));
-  const old = files['session.json']!.replace('headmusic-w0-web/2', 'headmusic-w0-web/1');
-  assert.throws(() => importFiles({ ...files, 'session.json': old }), /unsupported recording format/);
+  for (const n of [1, 2]) {
+    const old = files['session.json']!.replace('headmusic-w0-web/3', `headmusic-w0-web/${n}`);
+    assert.throws(() => importFiles({ ...files, 'session.json': old }), /unsupported recording format/);
+  }
+});
+
+test('replay in another browser version: rounding of a derived number is no difference, anything else is', () => {
+  // Engines may round atan2 and asin differently: Chromium 159 recorded ...2260, V8 14.2 replays ...22597.
+  const event = (max: number, change: object = {}): EngineEvent => ({
+    id: 2, t: 4115.114999998361, session: 1, type: 'neutral_capture', state: 'inactive', chord: null, activeChord: null, reason: 'accepted',
+    data: { accepted: true, samples: 608, q0: [0.04, 0, 0, 0.99], dispersionMaxDeg: max }, ...change,
+  }) as EngineEvent;
+  const recorded = [event(0.00361597987413226)];
+  assert.deepEqual(compareEvents(recorded, recorded), { identical: true, rounded: 0, firstDifference: null });
+  assert.deepEqual(compareEvents(recorded, [event(0.0036159798741322597)]), { identical: true, rounded: 1, firstDifference: null });
+  for (const other of [
+    event(0.00361598), event(0.0036159798741322597, { t: 4115.1149999983615 }), event(0.0036159798741322597, { chord: 'C' }),
+    event(0, { data: { accepted: true, samples: 609, q0: [0.04, 0, 0, 0.99], dispersionMaxDeg: 0.00361597987413226 } }),
+    event(0, { data: { accepted: false, samples: 608, q0: [0.04, 0, 0, 0.99], dispersionMaxDeg: 0.00361597987413226 } }),
+    event(0, { data: { accepted: true, samples: 608, q0: [0.04, 0, 0], dispersionMaxDeg: 0.00361597987413226 } }),
+    event(0, { data: { accepted: true, samples: 608, q0: [0.04, 0, 0, 0.99] } }),
+    event(0, { data: { accepted: true, samples: 608, q0: [0.04, 0, 0, 0.99], dispersionMaxDeg: 0.00361597987413226, more: 1 } }),
+  ]) {
+    const r = compareEvents(recorded, [other]);
+    assert.equal(r.identical, false, JSON.stringify(other));
+    assert.match(r.firstDifference!, /^event 1: /);
+  }
+  assert.equal(compareEvents(recorded, []).identical, false);
+  assert.equal(compareEvents([], recorded).identical, false);
 });

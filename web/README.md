@@ -26,9 +26,13 @@ headmusic bridge --source synthetic
 ```
 
 Choose "Native adapter on this computer", enter the port and token it prints, and press Connect. `--source replay --session <folder>`
-plays a recorded session; `--diagnostics` adds the native findings. It listens on this computer only and never opens the glasses.
+plays a recorded session; `--diagnostics` adds the native findings and arrival times. It listens on this computer only. These two sources
+never open the glasses.
 
-**Glasses** (only for an approved run, see [the checklist](../docs/w0-fixture-checklist.md)): put
+**Glasses through the adapter** (Windows, only for an approved run, see [A1–A6](../docs/w0-adapter-checklist.md)):
+`headmusic bridge --source viture --diagnostics`. It opens the glasses when the page connects. Never run with glasses yet.
+
+**Glasses through the Web SDK** (only for an approved run, see [F1–F10](../docs/w0-fixture-checklist.md)): put
 `VITURE_XR_Glasses_SDK_for_Web.zip` (2.4.2) in `sdk/`, run `python scripts/setup_web_sdk.py` from the repository root, choose
 "VITURE Pro, Web SDK", then Load SDK and Connect. The SDK is served from `vendor/` on localhost and is never committed or
 built in.
@@ -40,6 +44,7 @@ built in.
 | `Space` | Marker |
 | `Esc` | Stop output; needs Re-arm |
 | `F` | Fullscreen; leaving it any other way also stops output |
+| `D` | Hide or show the diagnostics panel; recording goes on |
 
 ## Check
 
@@ -49,7 +54,8 @@ built in.
 | `npm run typecheck` | Strict TypeScript |
 | `npm run report` | Agreement and delay tables of the report |
 | `npm run trace` | Writes the traces that `scripts/w0_native_reference.py` feeds to the Python FSM |
-| `npm run build`, then `npm run benchmark` | Ten minutes through the real adapter, in Node and headless Chromium. Linux only |
+| `npm run build`, then `npm run benchmark` | Six separate ten-minute runs of one trace through the real adapter: Node, and headless Chromium with the panel visible or hidden. About 65 min, Linux only. `-- 0.2 out.json node visible hidden` is a quick check |
+| `npm run adapter-run -- <export.zip>` | Delay, losses and duplicates of an exported adapter run, and what each duplicate policy would have done |
 
 ## Export
 
@@ -59,7 +65,7 @@ event was reproduced.
 | File | Content |
 |---|---|
 | `session.json` | Configuration, sources, clocks, and why data is missing |
-| `poses.csv` | Each pose received, with flags, evidence and neutral-relative angles |
+| `poses.csv` | Each pose received, with flags, evidence and neutral-relative angles. With `--diagnostics` also the native arrival and production time in ns |
 | `reports.csv` | HID report arrivals, no payload; only when observed |
 | `frames.csv` | Animation frames and the page's work per frame |
 | `events.jsonl` | Inputs, logical events and page errors, in order |
@@ -73,5 +79,5 @@ src/live/     Web SDK session, HID listener, SDK loader, native adapter source a
 src/record/   recording, export, import, summary
 src/replay/   labelled trace, frame schedules, faults, duplicates, batched transport, scoring
 src/app/      page and 3D view
-tools/        trace export, report, adapter client and benchmark
+tools/        trace export, report, adapter client, benchmark and run analysis
 ```
