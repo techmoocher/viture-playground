@@ -26,6 +26,9 @@ tau_jump_deg = 20.0            # sensor-glitch detector between consecutive samp
 tau_norm = 1e-3                # |‖q‖ − 1| above this sets norm_deviation (informational)
 eps_zero = 1e-6                # ‖q‖ below this sets zero_norm (invalidating)
 euler_singular_deg = 89.0      # |display pitch| above this sets euler_near_singular (numeric guard)
+duplicate_timestamp = "reset"  # "reset": a repeated device timestamp is invalid, like any other fault |
+                               # "skip_isolated": EXPERIMENTAL, pass over one that stands alone (research Q12)
+duplicate_isolation_ms = 100   # "skip_isolated" only: device time that must pass after a skipped sample
 
 # Fixture-measured achieved rates (Hz) for the VITURE Pro (PID 0x101D), keyed by selected frequency: the
 # achieved device-clock rate over the longest gap-free stretch of an approved stationary fixture run

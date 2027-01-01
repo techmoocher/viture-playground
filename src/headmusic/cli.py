@@ -1,10 +1,11 @@
-"""Command-line interface: headmusic devices | info | check-placement | record | view | replay | analyze | export | synth."""
+"""Command-line interface: headmusic devices | info | check-placement | record | view | replay | analyze | export | synth | bridge."""
 from __future__ import annotations
 
 import argparse
 import copy
 import hashlib
 import json
+import queue
 import sys
 import threading
 import time
@@ -334,6 +335,128 @@ def cmd_synth(args) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- bridge
+def _is_windows() -> bool:
+    return sys.platform == "win32"
+
+
+def _live_line(e) -> Optional[str]:
+    """What the operator needs to know of an acquisition event. Nothing that identifies the glasses, so it can be pasted anywhere."""
+    d = e.data
+    return {
+        "waiting_for_device": lambda: "waiting for the glasses",
+        "device_connected": lambda: f"glasses connected, {d['frequency_selected_hz']} Hz"
+                                    + ("" if d["frequency_selected_hz"] == d["frequency_requested_hz"]
+                                       else f" instead of {d['frequency_requested_hz']} Hz: {d['frequency_selection_reason']}"),
+        "device_disconnected": lambda: f"glasses disconnected: {d['reason']}",
+        "sdk_error": lambda: f"SDK error: {d['error']}",
+        "source_stopped": lambda: "acquisition stopped",
+    }.get(e.kind, lambda: None)()
+
+
+def _live_source(args, cfg: dict, sink):
+    """The G0 acquisition as it is. Loads the DLLs only: the glasses are opened by `start`, when a page connects."""
+    from headmusic.acquisition.capture_shim import CaptureShim
+    from headmusic.acquisition.viture_source import VitureSdkSource
+    from headmusic.types import Event
+    # Printed by a thread of its own: a Windows console in which text is selected blocks whoever prints, and that must never be
+    # the thread that empties the capture ring.
+    lines: queue.SimpleQueue = queue.SimpleQueue()
+    threading.Thread(target=lambda: [print(x, flush=True) for x in iter(lines.get, None)], daemon=True).start()
+
+    def observed(item) -> None:
+        sink(item)
+        line = _live_line(item) if isinstance(item, Event) else None
+        if line:
+            lines.put(line)
+        if line and item.kind == "source_stopped":
+            lines.put(None)  # always the last event
+
+    return VitureSdkSource(_sdk(args), CaptureShim(args.shim), cfg, observed, time.perf_counter_ns, pid=args.pid)
+
+
+def cmd_bridge(args) -> int:
+    """Serves poses to the W0 page on this computer. Only --source viture opens the glasses, and only once the page connects."""
+    import asyncio
+    try:
+        import websockets  # noqa: F401
+    except ImportError:
+        print("the bridge needs an optional package: pip install -e .[bridge]", file=sys.stderr)
+        return 2
+    from headmusic.bridge.server import BridgeServer
+    from headmusic.bridge.sources import PacedSource, replay_items, synthetic_items, trace_items
+    from headmusic.bridge.stamper import Stamper
+    from headmusic.config import reference_rate_hz
+    live = args.source == "viture"
+
+    def refuse(why) -> int:
+        print(why, file=sys.stderr)
+        return 2
+
+    if live and not _is_windows():
+        return refuse("--source viture works on Windows only, like the capture shim")
+    if not live and (args.freq or args.pid):
+        return refuse("--freq and --pid need --source viture")
+    cfg = _cfg(args)
+    hz = int(cfg["imu"]["frequency_requested_hz"])
+    stream = items = None
+    if live:
+        if cfg["imu"]["mode"] != "pose":
+            return refuse("--source viture uses pose mode: in raw mode the samples hold no orientation")
+        cfg["record_sn_hash"] = False  # not needed here, so it is not read from the glasses
+    elif args.source == "replay":
+        if not args.session:
+            return refuse("--source replay needs --session")
+        items, stream = replay_items(args.session)
+    elif args.trace:
+        items = trace_items(args.trace)
+    else:
+        items = synthetic_items(reference_rate_hz(cfg, "pose", hz) or hz, args.duration)
+    stamper = Stamper(cfg, stream)
+    begun = []
+
+    def begin() -> None:
+        if not begun:
+            begun.append(True)
+            source.start()
+
+    try:
+        server = BridgeServer(stamper, args.source, port=args.port, origins=tuple(args.origin or ("http://localhost:5173",)),
+                              diagnostics=args.diagnostics, on_page=begin)
+        if live:
+            source = _live_source(args, cfg, server.sink)
+        else:
+            source = PacedSource(items, server.sink, float(cfg["acquisition"]["drain_interval_ms"]) / 1000.0)
+    except (ValueError, OSError, RuntimeError) as e:  # also a missing or unusable DLL
+        return refuse(e)
+
+    def started(port: int) -> None:
+        what = "The glasses are opened" if live else f"The {args.source} source starts"
+        print(f"port  {port}\ntoken {server.token}\nEnter both in the page. {what} when the page connects. "
+              "Ctrl+C stops.", flush=True)
+
+    try:
+        asyncio.run(server.serve(asyncio.Event(), started))
+    except KeyboardInterrupt:
+        pass
+    except OSError as e:
+        print(f"cannot listen on port {args.port}: {e}", file=sys.stderr)
+        return 1
+    finally:
+        if begun:
+            source.stop(15.0)  # closing the glasses takes about 2 s
+    print(f"{stamper.counts['samples']} samples from the source, {server.queue.dropped} dropped for the last page, "
+          f"{server.clients_refused} pages refused")
+    if live:
+        if begun:
+            print(f"{source.shim.stats()['overflow']} lost in the capture ring")
+        return 2 if source.last_error and not stamper.counts["samples"] else 0
+    if source.error:
+        print(f"source failed: {source.error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 # --------------------------------------------------------------------------- main
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="headmusic", description=__doc__)
@@ -394,6 +517,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("scenario", choices=["stationary", "sign_flip", "yaw_wrap", "dropped", "sustained_loss",
                                         "faults", "reconnect"])
     p.add_argument("--out")
+    p = sub.add_parser("bridge", help="serve poses to the W0 web page, on this computer only")
+    p.add_argument("--source", choices=["synthetic", "replay", "viture"], required=True,
+                   help="viture = the connected glasses (Windows; only for an approved run)")
+    p.add_argument("--freq", type=int, help="requested IMU frequency in Hz for --source viture (default from config: 240)")
+    p.add_argument("--pid", type=lambda s: int(s, 0), help="USB product id for --source viture, if several are connected")
+    p.add_argument("--session", type=Path, help="recorded session for --source replay")
+    p.add_argument("--trace", type=Path, help="trace file of `npm run trace` for --source synthetic")
+    p.add_argument("--duration", type=float, default=600.0, help="seconds of synthetic motion (default 600)")
+    p.add_argument("--port", type=int, default=8765, help="0 = any free port")
+    p.add_argument("--origin", action="append", help="allowed localhost page (repeatable; default http://localhost:5173)")
+    p.add_argument("--diagnostics", action="store_true", help="also send the native findings for each sample")
     return ap
 
 
@@ -407,7 +541,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     cmds = {"devices": cmd_devices, "info": cmd_info, "check-placement": cmd_check_placement,
             "record": lambda a: _live(a, view=False),
             "view": lambda a: _live(a, view=True), "replay": cmd_replay, "analyze": cmd_analyze,
-            "export": cmd_export, "synth": cmd_synth}
+            "export": cmd_export, "synth": cmd_synth, "bridge": cmd_bridge}
     return cmds[args.cmd](args)
 
 

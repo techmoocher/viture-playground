@@ -1,0 +1,25 @@
+{
+ "note": "Shared by tests/test_duplicates.py and web/test/duplicates.test.ts: both implementations must decide every sample alike. A neutral capture over 100 ms is requested before the first sample. Steps: n = that many normal samples 5 ms apart; otherwise one sample, [ms after the previous one] with optional yaw (degrees), q (raw quaternion, null = NaN), lost (samples lost before it). Numbers in skipped and invalid are sequence numbers.",
+ "cases": [
+  {"name": "no duplicate", "steps": [{"n": 40}], "skipped": [], "invalid": [], "accepted": true},
+  {"name": "one inside the calibration", "steps": [{"n": 10}, {"ms": 0}, {"n": 40}], "skipped": [10], "invalid": [], "accepted": true},
+  {"name": "the first sample after the request is followed by one", "steps": [{"n": 1}, {"ms": 0}, {"n": 40}], "skipped": [1], "invalid": [], "accepted": true},
+  {"name": "one after the last sample of the calibration", "steps": [{"n": 21}, {"ms": 0}, {"n": 20}], "skipped": [21], "invalid": [], "accepted": true},
+  {"name": "two at once inside the calibration", "steps": [{"n": 10}, {"ms": 0}, {"ms": 0}, {"n": 40}], "skipped": [10], "invalid": [11], "accepted": false},
+  {"name": "two, 50 ms apart, inside the calibration", "steps": [{"n": 5}, {"ms": 0}, {"n": 10}, {"ms": 0}, {"n": 40}], "skipped": [5], "invalid": [16], "accepted": false},
+  {"name": "exactly 100 ms apart is not isolated", "steps": [{"n": 30}, {"ms": 0}, {"n": 20}, {"ms": 0}, {"n": 5}], "skipped": [30], "invalid": [51], "accepted": true},
+  {"name": "101 ms apart is", "steps": [{"n": 30}, {"ms": 0}, {"n": 19}, {"ms": 6}, {"ms": 0}, {"n": 5}], "skipped": [30, 51], "invalid": [], "accepted": true},
+  {"name": "isolation counts from the last skipped one, not from a rejected one", "steps": [{"n": 30}, {"ms": 0}, {"n": 12}, {"ms": 0}, {"n": 12}, {"ms": 0}, {"n": 5}], "skipped": [30, 56], "invalid": [43], "accepted": true},
+  {"name": "a sample is missing before it", "steps": [{"n": 30}, {"ms": 0, "lost": 1}, {"n": 5}], "skipped": [], "invalid": [31], "accepted": true},
+  {"name": "its pose is 19 degrees away", "steps": [{"n": 30}, {"ms": 0, "yaw": 19}, {"n": 5}], "skipped": [30], "invalid": [], "accepted": true},
+  {"name": "its pose jumped by 21 degrees", "steps": [{"n": 30}, {"ms": 0, "yaw": 21}, {"n": 5}], "skipped": [], "invalid": [30], "accepted": true},
+  {"name": "it has the opposite sign", "steps": [{"n": 30}, {"ms": 0, "q": [-1, 0, 0, 0]}, {"n": 5}], "skipped": [30], "invalid": [], "accepted": true},
+  {"name": "it is not normalised, which alone does not invalidate", "steps": [{"n": 30}, {"ms": 0, "q": [1.01, 0, 0, 0]}, {"n": 5}], "skipped": [30], "invalid": [], "accepted": true},
+  {"name": "it is not finite", "steps": [{"n": 30}, {"ms": 0, "q": [null, 0, 0, 0]}, {"n": 5}], "skipped": [], "invalid": [30], "accepted": true},
+  {"name": "it is zero", "steps": [{"n": 30}, {"ms": 0, "q": [0, 0, 0, 0]}, {"n": 5}], "skipped": [], "invalid": [30], "accepted": true},
+  {"name": "right after an invalid sample", "steps": [{"n": 30}, {"ms": 5, "q": [0, 0, 0, 0]}, {"ms": 0}, {"n": 5}], "skipped": [], "invalid": [30, 31], "accepted": true},
+  {"name": "backward is not duplicate", "steps": [{"n": 30}, {"ms": -5}, {"n": 5}], "skipped": [], "invalid": [30, 31], "accepted": true},
+  {"name": "back to an older timestamp after a skipped one", "steps": [{"n": 30}, {"ms": 0}, {"ms": -5}, {"ms": 10}, {"n": 5}], "skipped": [30], "invalid": [31], "accepted": true},
+  {"name": "as the very first sample there is nothing to repeat", "steps": [{"ms": 0}, {"n": 40}], "skipped": [], "invalid": [], "accepted": true}
+ ]
+}

@@ -12,7 +12,7 @@ One directory per session: `data/sessions/<UTC>_<condition>_<mounting>_<id8>/`. 
 | `raw_pose.csv` | Pose callbacks exactly as delivered |
 | `raw_imu.csv` | Raw-mode sessions only |
 | `processed_pose.csv` | Derived values; regenerable from raw by `replay --reprocess` |
-| `events.jsonl` | Stream and device events: `kind`, `host_monotonic_ns`, `last_seq`, `data` |
+| `events.jsonl` | Stream and device events: `kind`, `host_monotonic_ns`, `last_seq`, `data`. `duplicate_skipped` exists only with the experimental `flags.duplicate_timestamp = "skip_isolated"` |
 | `commands.jsonl` | Operator commands: `kind`, `after_seq`, `host_monotonic_ns`, `data`. Replay re-injects them after `after_seq` |
 | `calibration_neutral.jsonl` | One record per neutral-capture attempt: window, counts, `q0_wxyz`, dispersion max and RMS, `q0_tilt_from_upright_deg` (descriptive), accepted, reasons, `neutral_calibration_id`, `applies_from_seq` |
 | `sdk_log.txt` | SDK log hook output (level 1 = errors), host timestamped |

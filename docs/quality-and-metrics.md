@@ -29,6 +29,19 @@ How the flags combine:
 - Invalid rows are always written, never dropped.
 - `sample_quality` is the sorted flag set joined with `|`, or `valid` if there are none.
 
+### Isolated duplicate timestamps (prepared, off by default)
+
+`flags.duplicate_timestamp` is `"reset"` by default: a `ts_duplicate` sample is invalid, as above, and every recorded session so far
+was processed this way. `"skip_isolated"` is **experimental**; adoption waits for fixture evidence (research question Q12). It
+passes over a sample only if all of these hold:
+- its device timestamp equals that of the sample before it, which was valid, and no `seq` is missing between them;
+- its quaternion is finite, not zero, and at most `tau_jump_deg` from the last valid one;
+- more than `duplicate_isolation_ms` (100 ms) of device time has passed since the last skipped sample of this connection.
+
+A skipped sample never reaches the processor, the neutral capture, the gate or a gesture. It does not reject a capture, is not part of
+its mean, and does not renew the data age. The raw row is kept; the processed row is invalid with `ts_duplicate` and no orientation;
+`events.jsonl` gets `duplicate_skipped`. The W0 page has the same rule, and `tests/data/isolated_duplicates.json` tests both.
+
 Why each comparison point was chosen:
 - **Timestamp checks use `d_ref`, not the last valid sample.** A sample with bad values but an in-order timestamp then does not cause a false gap: gaps count missing callbacks, not invalid values.
 - **The jump rule requires both conditions.** A one-sample glitch then flags one sample, and a persistent jump (such as a filter reset) also flags only one.

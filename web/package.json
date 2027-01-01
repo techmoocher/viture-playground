@@ -1,0 +1,30 @@
+{
+  "name": "headmusic-w0-web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "W0 Chromium feasibility diagnostics for VITURE Pro pose freshness (GitHub issue #10)",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"test/*.test.ts\"",
+    "trace": "node tools/export-trace.ts",
+    "report": "node tools/report.ts",
+    "benchmark": "node tools/bridge-benchmark.ts",
+    "adapter-run": "node tools/adapter-run.ts"
+  },
+  "dependencies": {
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/three": "^0.188.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}

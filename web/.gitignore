@@ -1,0 +1,4 @@
+node_modules/
+dist/
+# Generated trace for the native reference run (tools/export-trace.ts); reproducible, large
+.trace/

@@ -13,6 +13,7 @@ dependencies = ["numpy>=1.26"]
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 plots = ["matplotlib>=3.8"]
+bridge = ["websockets>=15"]  # BSD-3-Clause, no dependencies
 
 [project.scripts]
 headmusic = "headmusic.cli:main"
